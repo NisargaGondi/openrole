@@ -12,6 +12,7 @@ from openrole.config import get_settings
 from openrole.db.models import Job
 from openrole.llm import get_chat_model
 from openrole.schemas.job_context import JobSearchContext
+from openrole.vault.context import inject_vault_context
 
 # Common US cities when JD lists multi-site roles in prose.
 _CITY_ALIASES = {
@@ -47,6 +48,7 @@ def build_job_search_context(job: Job) -> JobSearchContext:
             description=job.description,
             existing_locations=job.locations or [],
             existing_department=job.department,
+            job_id=job.id,
         )
         return extracted.merge_stored(locations=job.locations, department=job.department)
     except Exception:
@@ -59,6 +61,7 @@ def _extract_with_llm(
     description: str,
     existing_locations: list[str],
     existing_department: str | None,
+    job_id: str | None = None,
 ) -> JobSearchContext:
     model = get_chat_model(ingestion=True)
     system = (
@@ -80,7 +83,13 @@ def _extract_with_llm(
         f"Known department from ingest: {existing_department}\n\n"
         f"Description:\n{description[:80_000]}"
     )
-    response = model.invoke([SystemMessage(content=system), HumanMessage(content=user)])
+    response = model.invoke(
+        inject_vault_context(
+            [SystemMessage(content=system), HumanMessage(content=user)],
+            job_id=job_id,
+            query=f"job context {title}",
+        )
+    )
     payload = _parse_json(str(response.content))
     return JobSearchContext(
         office_locations=_coerce_str_list(payload.get("office_locations")),

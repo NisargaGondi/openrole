@@ -1,6 +1,5 @@
 """Tests for candidate profile loading."""
 
-from pathlib import Path
 
 import openrole.config as config_mod
 from openrole.tools.candidate_profile import _github_username, load_candidate_profile

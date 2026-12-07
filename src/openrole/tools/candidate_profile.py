@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import copy
 import re
+import threading
+import time
 from html import unescape
 from pathlib import Path
 from typing import Any
@@ -15,15 +18,69 @@ from openrole.config import _REPO_ROOT, get_settings
 _TEXT_SUFFIXES = {".md", ".txt", ".tex"}
 _PDF_SUFFIX = ".pdf"
 _MAX_RESUME_CHARS = 12_000
+_MAX_RESUME_CHARS_WITH_PRIORITY = 4_500  # leave room for OUTREACH PRIORITY in the draft window
 _MAX_WEB_CHARS = 4_000
+_MAX_PROFILE_NOTES = 6_000
 _HEADERS = {"User-Agent": "OpenRole/0.1 (candidate profile loader)"}
 
 
+_PROFILE_CACHE: dict[tuple, tuple[float, dict[str, Any]]] = {}
+_PROFILE_CACHE_TTL_S = 15 * 60
+_PROFILE_CACHE_LOCK = threading.Lock()
+
+
+def _profile_fingerprint(fetch_links: bool) -> tuple:
+    """Changes whenever a resume, profile.md or the candidate settings change."""
+    settings = get_settings()
+    paths = [_REPO_ROOT / "data" / "profile.md", *settings.candidate_resume_paths_list()]
+    stamps = []
+    for path in paths:
+        try:
+            stat = Path(path).stat()
+            stamps.append((str(path), stat.st_mtime_ns, stat.st_size))
+        except OSError:
+            stamps.append((str(path), None, None))
+    return (
+        fetch_links,
+        tuple(stamps),
+        settings.candidate_name,
+        settings.candidate_linkedin_url,
+        settings.candidate_github_url,
+        settings.candidate_website_url,
+        settings.candidate_graduation,
+        settings.candidate_visa_status,
+        settings.candidate_role_search,
+    )
+
+
 def load_candidate_profile(*, fetch_links: bool = True) -> dict[str, Any]:
-    """Build structured candidate context for email/LinkedIn draft writers."""
+    """Build structured candidate context for email/LinkedIn draft writers.
+
+    Cached for 15 minutes (and invalidated as soon as a resume or profile.md
+    changes). Building it parses every resume PDF and, with ``fetch_links``,
+    fetches LinkedIn (a billed Tavily extract), GitHub and the personal site;
+    one pipeline run used to rebuild it about six times.
+    """
+    key = _profile_fingerprint(fetch_links)
+    now = time.monotonic()
+    with _PROFILE_CACHE_LOCK:
+        hit = _PROFILE_CACHE.get(key)
+    if hit and now - hit[0] < _PROFILE_CACHE_TTL_S:
+        return copy.deepcopy(hit[1])
+    profile = _build_candidate_profile(fetch_links=fetch_links)
+    with _PROFILE_CACHE_LOCK:
+        if len(_PROFILE_CACHE) >= 4:
+            _PROFILE_CACHE.clear()
+        _PROFILE_CACHE[key] = (now, profile)
+    return copy.deepcopy(profile)
+
+
+def _build_candidate_profile(*, fetch_links: bool = True) -> dict[str, Any]:
     settings = get_settings()
     profile: dict[str, Any] = {
         "name": settings.candidate_name,
+        "email": settings.candidate_email,
+        "phone": settings.candidate_phone,
         "school": settings.cmu_school_name,
         "email_domain": settings.cmu_email_domain,
         "linkedin_url": settings.candidate_linkedin_url,
@@ -32,6 +89,9 @@ def load_candidate_profile(*, fetch_links: bool = True) -> dict[str, Any]:
         "graduation": settings.candidate_graduation,
         "role_search": settings.candidate_role_search,
         "visa_status": settings.candidate_visa_status,
+        "salary_target": settings.salary_target_display(),
+        "salary_min": settings.candidate_salary_min,
+        "salary_max": settings.candidate_salary_max,
         "target_families": list(settings.scout_target_families_set()),
         "resumes": [],
         "warnings": [],
@@ -39,7 +99,9 @@ def load_candidate_profile(*, fetch_links: bool = True) -> dict[str, Any]:
 
     legacy = _REPO_ROOT / "data" / "profile.md"
     if legacy.is_file():
-        profile["profile_notes"] = legacy.read_text(encoding="utf-8", errors="replace")[:4000]
+        profile["profile_notes"] = legacy.read_text(encoding="utf-8", errors="replace")[
+            :_MAX_PROFILE_NOTES
+        ]
 
     for path in settings.candidate_resume_paths_list():
         loaded = _load_resume_file(path)
@@ -111,18 +173,29 @@ def _build_prompt_context(profile: dict[str, Any]) -> str:
     ):
         if profile.get(key):
             parts.append(f"{label}: {profile[key]}")
-    if profile.get("profile_notes"):
-        parts.append("Additional notes:\n" + profile["profile_notes"])
+
+    # Priority notes FIRST so outreach drafts (often truncated) keep recent research.
+    notes = (profile.get("profile_notes") or "").strip()
+    if notes:
+        parts.append(
+            "=== OUTREACH / DRAFT CONTEXT (prefer over older resume bullets) ===\n" + notes
+        )
+
     if profile.get("github_summary"):
         parts.append("GitHub (public API):\n" + profile["github_summary"][:2500])
     if profile.get("linkedin_summary"):
         parts.append("LinkedIn (public excerpt):\n" + profile["linkedin_summary"][:2500])
     if profile.get("website_summary"):
         parts.append("Personal site excerpt:\n" + profile["website_summary"][:2500])
+
+    resume_cap = _MAX_RESUME_CHARS_WITH_PRIORITY if notes else _MAX_RESUME_CHARS
     for idx, resume in enumerate(profile.get("resumes") or [], start=1):
         label = resume.get("label") or f"resume_{idx}"
         text = resume.get("text") or ""
-        parts.append(f"Resume ({label}):\n{text[: _MAX_RESUME_CHARS]}")
+        parts.append(
+            f"Resume ({label}) — secondary context; do not lead with older industry work "
+            f"if OUTREACH PRIORITY covers the JD:\n{text[:resume_cap]}"
+        )
     if not parts:
         parts.append(
             "No candidate profile configured. Set CANDIDATE_* vars in .env "
@@ -150,7 +223,7 @@ def _load_resume_file(path: Path) -> dict[str, str] | None:
     return {"label": path.name, "path": str(path), "text": text[:_MAX_RESUME_CHARS]}
 
 
-def _extract_pdf_text(path: Path) -> str:
+def _extract_pdf_text(path: Path, *, preserve_layout: bool = False) -> str:
     try:
         from pypdf import PdfReader
     except ImportError as exc:
@@ -159,8 +232,9 @@ def _extract_pdf_text(path: Path) -> str:
         ) from exc
     reader = PdfReader(str(path))
     chunks: list[str] = []
+    mode = "layout" if preserve_layout else "plain"
     for page in reader.pages[:12]:
-        chunks.append(page.extract_text() or "")
+        chunks.append(page.extract_text(extraction_mode=mode) or "")
     return "\n".join(chunks)
 
 

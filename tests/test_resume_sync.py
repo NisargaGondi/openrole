@@ -51,3 +51,29 @@ def test_directory_expands_to_pdfs(tmp_path, monkeypatch):
     paths = get_settings().candidate_resume_paths_list()
     assert len(paths) == 2
     assert all(p.suffix == ".pdf" for p in paths)
+
+
+def test_resolve_pipeline_resume_labels(monkeypatch):
+    clear_settings_cache()
+    monkeypatch.setenv(
+        "PIPELINE_RESUME_LABELS",
+        "NisargaGondi_Resume_ML.pdf,NisargaGondi_Resume_SDE.pdf,NisargaGondi_Resume_AISec.pdf",
+    )
+    settings = get_settings()
+    available = [
+        "NisargaGondi_Resume_ML.pdf",
+        "NisargaGondi_Resume_SDE.pdf",
+        "NisargaGondi_Resume_AISec.pdf",
+        "NisargaGondi_Resume_InfoSec.pdf",
+        "NisargaGondi_Resume.pdf",
+    ]
+    resolved = settings.resolve_pipeline_resume_labels(available)
+    assert resolved == available[:3]
+    # Unknown config → fall back to all available
+    clear_settings_cache()
+    monkeypatch.setenv("PIPELINE_RESUME_LABELS", "does-not-exist.pdf")
+    assert get_settings().resolve_pipeline_resume_labels(available) == available
+    # Empty config → all
+    clear_settings_cache()
+    monkeypatch.setenv("PIPELINE_RESUME_LABELS", "")
+    assert get_settings().resolve_pipeline_resume_labels(available) == available
