@@ -22,6 +22,18 @@ def _ensure_sqlite_parent(url: str) -> None:
             path.parent.mkdir(parents=True, exist_ok=True)
 
 
+def _sqlite_on_connect(dbapi_conn, _connection_record) -> None:
+    """WAL + busy timeout so pipeline writes don't stall Jobs/Signal reads."""
+    cursor = dbapi_conn.cursor()
+    try:
+        cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.execute("PRAGMA synchronous=NORMAL")
+        cursor.execute("PRAGMA busy_timeout=30000")
+        cursor.execute("PRAGMA temp_store=MEMORY")
+    finally:
+        cursor.close()
+
+
 def get_engine() -> Engine:
     global _engine
     if _engine is None:
@@ -30,11 +42,16 @@ def get_engine() -> Engine:
         connect_args = {}
         if settings.is_sqlite:
             connect_args["check_same_thread"] = False
+            connect_args["timeout"] = 30
         _engine = create_engine(
             settings.database_url,
             connect_args=connect_args,
             pool_pre_ping=not settings.is_sqlite,
         )
+        if settings.is_sqlite:
+            from sqlalchemy import event
+
+            event.listen(_engine, "connect", _sqlite_on_connect)
     return _engine
 
 

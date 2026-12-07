@@ -22,19 +22,21 @@ def extract_llm_text(response: Any) -> str:
             if isinstance(block, str):
                 parts.append(block)
             elif isinstance(block, dict):
-                if block.get("type") == "text" and block.get("text"):
-                    parts.append(str(block["text"]))
-                elif block.get("text"):
+                # Only visible text blocks — "reasoning"/"thinking" blocks also carry
+                # a "text" key and must never leak into emails or answers.
+                if block.get("type") in (None, "text") and block.get("text"):
                     parts.append(str(block["text"]))
         joined = "".join(parts).strip()
         if joined:
             return joined
+    # Never fall back to the private reasoning trace: an empty answer must stay
+    # empty so callers retry or fail loudly instead of saving chain-of-thought as
+    # an email or cover letter.
     kwargs = getattr(response, "additional_kwargs", None) or {}
-    for key in ("refusal", "reasoning", "reasoning_content"):
-        value = kwargs.get(key)
-        if value:
-            return str(value).strip()
-    return str(content or "").strip()
+    refusal = kwargs.get("refusal")
+    if refusal:
+        return str(refusal).strip()
+    return ""
 
 
 def parse_json_object(content: str, *, error_label: str = "LLM") -> dict[str, Any]:

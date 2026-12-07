@@ -10,6 +10,11 @@ def _merge_stage(left: str | None, right: str | None) -> str | None:
     return right if right is not None else left
 
 
+def _merge_dicts(left: dict | None, right: dict | None) -> dict:
+    """Parallel branches each report their own stage timings."""
+    return {**(left or {}), **(right or {})}
+
+
 class OpenRoleState(TypedDict, total=False):
     """State passed between LangGraph nodes and subgraphs."""
 
@@ -45,10 +50,20 @@ class OpenRoleState(TypedDict, total=False):
 
     # Apply outputs
     resume_report: dict[str, Any]
+    resume_analyses: dict[str, Any]
     application_draft: dict[str, Any]
+    application_knockouts: list[dict[str, Any]]
+
+    # Qualify (career-ops Approach B)
+    liveness: dict[str, Any]
+    evaluation: dict[str, Any]
+    qualify_block: bool
+    stop_reason: str | None
+    interview_prep: dict[str, Any]
 
     # Progress
     pipeline_stage: Annotated[str | None, _merge_stage]
+    stage_timings: Annotated[dict[str, float], _merge_dicts]
     stages_completed: Annotated[list[str], operator.add]
     progress_log: Annotated[list[str], operator.add]
 

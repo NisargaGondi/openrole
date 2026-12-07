@@ -190,7 +190,7 @@ def stream_and_run(
         thread_id=thread_id,
     )
     config = run_config(thread_id=initial["thread_id"])
-    list(app.stream(initial, config=config, stream_mode="updates", subgraphs=True))
+    list(app.stream(initial, config=config, stream_mode=_STREAM_MODES, subgraphs=True))
     snap = app.get_state(config)
     values = dict(snap.values or {})
     interrupts = list(snap.interrupts or ())
@@ -203,15 +203,49 @@ def stream_and_run(
     )
 
 
+_STREAM_MODES = ["updates", "custom"]
+
+
 def _yield_stream_chunks(chunk) -> Iterator[tuple[str, dict[str, Any]]]:
-    if isinstance(chunk, tuple) and len(chunk) == 2:
-        _namespace, data = chunk
-        if isinstance(data, dict):
-            for node_name, update in data.items():
-                yield node_name, update if isinstance(update, dict) else {"_raw": update}
-    elif isinstance(chunk, dict):
-        for node_name, update in chunk.items():
-            yield node_name, update if isinstance(update, dict) else {"_raw": update}
+    """Normalize LangGraph stream chunks to (node_name, update) pairs.
+
+    With ``subgraphs=True`` and several stream modes a chunk is
+    ``(namespace, mode, data)``. ``custom`` events come from branch runners
+    (``openrole.graph.branches``) as ``{"node": step, "update": {...}}`` so each
+    sub-step reports progress exactly like a standalone graph node.
+    """
+    mode = "updates"
+    data = chunk
+    if isinstance(chunk, tuple):
+        if len(chunk) == 3:
+            _namespace, mode, data = chunk
+        elif len(chunk) == 2:
+            first, second = chunk
+            if isinstance(first, str) and first in ("updates", "custom", "values"):
+                mode, data = first, second
+            else:
+                data = second
+    if mode == "custom":
+        if isinstance(data, dict) and data.get("node"):
+            update = data.get("update")
+            yield str(data["node"]), update if isinstance(update, dict) else {"_raw": update}
+        return
+    if mode != "updates" or not isinstance(data, dict):
+        return
+    for node_name, update in data.items():
+        yield node_name, update if isinstance(update, dict) else {"_raw": update}
+
+
+def release_thread(thread_id: str) -> None:
+    """Drop a finished run's checkpoints (MemorySaver otherwise grows forever)."""
+    if not thread_id:
+        return
+    try:
+        from openrole.graph.checkpoint import get_checkpointer
+
+        get_checkpointer().delete_thread(thread_id)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def stream_pipeline_updates(
@@ -233,7 +267,7 @@ def stream_pipeline_updates(
     )
     config = run_config(thread_id=initial["thread_id"])
     yield "__meta__", {"thread_id": initial["thread_id"], "run_id": initial["run_id"]}
-    for chunk in app.stream(initial, config=config, stream_mode="updates", subgraphs=True):
+    for chunk in app.stream(initial, config=config, stream_mode=_STREAM_MODES, subgraphs=True):
         yield from _yield_stream_chunks(chunk)
 
 
@@ -241,7 +275,12 @@ def stream_pipeline_resume_updates(*, thread_id: str) -> Iterator[tuple[str, dic
     """Stream updates after resuming from an interrupt gate."""
     app = get_pipeline_graph()
     config = run_config(thread_id=thread_id)
-    for chunk in app.stream(Command(resume={"approved": True}), config=config, stream_mode="updates", subgraphs=True):
+    for chunk in app.stream(
+        Command(resume={"approved": True}),
+        config=config,
+        stream_mode=_STREAM_MODES,
+        subgraphs=True,
+    ):
         yield from _yield_stream_chunks(chunk)
 
 

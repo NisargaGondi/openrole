@@ -1,4 +1,12 @@
-"""Unified LangGraph pipeline — workflow + Send workers + interrupt HITL."""
+"""Unified LangGraph pipeline: qualify gate, then three concurrent branches.
+
+See ``openrole.graph.routing`` for the shape. Human review happens where it
+always actually happened — on drafts and applications in the UI before
+anything is sent or submitted — not at graph interrupts. The old
+``outreach_review`` / ``application_review`` interrupts were only resumable
+from the retired Streamlit UI; the web UI auto-approved them, and single-stage
+runs stopped there forever without saving run metadata.
+"""
 
 from __future__ import annotations
 
@@ -7,34 +15,29 @@ from typing import Any
 
 from langgraph.graph import END, START, StateGraph
 
+from openrole.graph.branches import application_branch_node, people_branch_node, resume_branch_node
 from openrole.graph.checkpoint import get_checkpointer
 from openrole.graph.nodes.apply import (
     app_answer_worker_node,
     finalize_application_node,
-    optimize_resume_node,
     prepare_application_node,
 )
 from openrole.graph.nodes.finalize import finalize_node
 from openrole.graph.nodes.ingest import ingest_node
-from openrole.graph.nodes.batch_outreach import (
-    batch_drafts_node,
-    batch_research_node,
-    route_batch_drafts,
-    route_batch_research,
-)
-from openrole.graph.nodes.outreach import aggregate_outreach_node
+from openrole.graph.nodes.interview import interview_prep_node
 from openrole.graph.nodes.people import (
     discover_candidates_node,
     extract_context_node,
     persist_contacts_node,
-    prepare_outreach_node,
     validate_contacts_node,
 )
-from openrole.graph.nodes.review import application_review_node, outreach_review_node
+from openrole.graph.nodes.qualify import check_liveness_node, evaluate_node
 from openrole.graph.routing import (
     dispatch_app_answers,
+    route_after_evaluate,
     route_after_ingest,
-    route_after_persist,
+    route_after_join,
+    route_after_liveness,
     route_entry,
     route_existing_job,
 )
@@ -42,61 +45,78 @@ from openrole.graph.state import OpenRoleState
 from openrole.schemas.pipeline import PipelineOptions
 
 
-def _skip_research_node(state: OpenRoleState) -> dict:
-    return {"pipeline_stage": "research_skipped", "stages_completed": ["skip_research"]}
+def _route_existing_wrapper(state: OpenRoleState) -> dict:
+    """Load the saved evaluation when this run will not re-evaluate.
+
+    Runs started from the web UI skip qualification, so a job whose saved
+    evaluation has hard stops (expired, citizenship required, ...) still got
+    people discovery and outreach. Respect those stops unless overridden.
+    """
+    out: dict = {"pipeline_stage": "routing"}
+    opts = PipelineOptions.from_state(state.get("pipeline_options"))
+    job_id = state.get("job_id")
+    if not job_id or opts.run_evaluate or state.get("evaluation"):
+        return out
+    try:
+        from openrole.db.models import Job
+        from openrole.db.session import session_scope
+
+        with session_scope() as session:
+            job = session.get(Job, job_id)
+            stored = dict(((job.raw_payload or {}).get("evaluation") or {})) if job else {}
+    except Exception:  # noqa: BLE001
+        return out
+    if not stored or stored.get("error"):
+        return out
+    out["evaluation"] = stored
+    stops = [str(s) for s in (stored.get("hard_stops") or []) if s]
+    if stops and not opts.override_hard_stops:
+        out["qualify_block"] = True
+        out["warnings"] = [
+            "Stopped: the saved evaluation has hard stops ("
+            + "; ".join(stops[:2])
+            + "). Re-run Qualify, or override hard stops to continue."
+        ]
+        out["progress_log"] = [out["warnings"][0]]
+    return out
 
 
-def _aggregate_research_node(state: OpenRoleState) -> dict:
-    return {"pipeline_stage": "research_complete", "stages_completed": ["aggregate_research"]}
+def _fanout_node(state: OpenRoleState) -> dict:
+    return {"pipeline_stage": "branches_started"}
 
 
-def _skip_drafts_node(state: OpenRoleState) -> dict:
-    return {"pipeline_stage": "drafts_skipped", "stages_completed": ["skip_drafts"]}
+def _join_node(state: OpenRoleState) -> dict:
+    return {"pipeline_stage": "branches_joined", "stages_completed": ["join"]}
 
 
 def _skip_app_node(state: OpenRoleState) -> dict:
     return {"pipeline_stage": "app_skipped", "stages_completed": ["skip_app_answers"]}
 
 
-def _route_existing_wrapper(state: OpenRoleState) -> dict:
-    return {"pipeline_stage": "routing"}
-
-
 @lru_cache(maxsize=1)
 def get_pipeline_graph():
-    """Compile once with checkpointer for interrupts + resume."""
+    """Compile once with a checkpointer (state snapshots for the SSE worker)."""
     graph = StateGraph(OpenRoleState)
 
-    # Ingest & people
     graph.add_node("ingest", ingest_node)
     graph.add_node("route_existing", _route_existing_wrapper)
-    graph.add_node("extract_context", extract_context_node)
-    graph.add_node("discover_candidates", discover_candidates_node)
-    graph.add_node("validate_contacts", validate_contacts_node)
-    graph.add_node("persist_contacts", persist_contacts_node)
+    graph.add_node("check_liveness", check_liveness_node)
+    graph.add_node("evaluate", evaluate_node)
+    graph.add_node("fanout", _fanout_node)
 
-    # Outreach orchestrator + Send workers
-    graph.add_node("prepare_outreach", prepare_outreach_node)
-    graph.add_node("batch_research", batch_research_node)
-    graph.add_node("skip_research", _skip_research_node)
-    graph.add_node("aggregate_research", _aggregate_research_node)
-    graph.add_node("batch_drafts", batch_drafts_node)
-    graph.add_node("skip_drafts", _skip_drafts_node)
-    graph.add_node("aggregate_outreach", aggregate_outreach_node)
+    # Three independent branches — each a single node so they overlap fully.
+    graph.add_node("people_branch", people_branch_node)
+    graph.add_node("resume_branch", resume_branch_node)
+    graph.add_node("interview_prep", interview_prep_node)
+    graph.add_node("application_branch", application_branch_node)
+    graph.add_node("join", _join_node)
 
-    # HITL review gates
-    graph.add_node("outreach_review", outreach_review_node)
-    graph.add_node("application_review", application_review_node)
-
-    # Apply stage
-    graph.add_node("optimize_resume", optimize_resume_node)
     graph.add_node("prepare_application", prepare_application_node)
     graph.add_node("app_answer_worker", app_answer_worker_node)
     graph.add_node("skip_app_answers", _skip_app_node)
     graph.add_node("finalize_application", finalize_application_node)
     graph.add_node("finalize", finalize_node)
 
-    # Entry routing
     graph.add_conditional_edges(START, route_entry, {"ingest": "ingest", "route_existing": "route_existing"})
     graph.add_conditional_edges(
         "ingest",
@@ -107,51 +127,35 @@ def get_pipeline_graph():
         "route_existing",
         route_existing_job,
         {
-            "extract_context": "extract_context",
-            "prepare_outreach": "prepare_outreach",
-            "optimize_resume": "optimize_resume",
-            "prepare_application": "prepare_application",
+            "check_liveness": "check_liveness",
+            "evaluate": "evaluate",
+            "fanout": "fanout",
             "finalize": "finalize",
         },
     )
-
-    # People chain
-    graph.add_edge("extract_context", "discover_candidates")
-    graph.add_edge("discover_candidates", "validate_contacts")
     graph.add_conditional_edges(
-        "validate_contacts",
-        lambda s: "persist" if s.get("contacts") else "finalize",
-        {"persist": "persist_contacts", "finalize": "finalize"},
+        "check_liveness",
+        route_after_liveness,
+        {"evaluate": "evaluate", "fanout": "fanout", "finalize": "finalize"},
     )
     graph.add_conditional_edges(
-        "persist_contacts",
-        route_after_persist,
-        {
-            "prepare_outreach": "prepare_outreach",
-            "optimize_resume": "optimize_resume",
-            "finalize": "finalize",
-        },
+        "evaluate",
+        route_after_evaluate,
+        {"fanout": "fanout", "finalize": "finalize"},
     )
 
-    # Research Send workers
+    graph.add_edge("fanout", "people_branch")
+    graph.add_edge("fanout", "resume_branch")
+    graph.add_edge("fanout", "interview_prep")
+    graph.add_edge("fanout", "application_branch")
+    # Waiting edge: join runs once, after every branch has finished.
+    graph.add_edge(["people_branch", "resume_branch", "interview_prep", "application_branch"], "join")
+
     graph.add_conditional_edges(
-        "prepare_outreach",
-        route_batch_research,
-        {"batch_research": "batch_research", "skip_research": "skip_research"},
+        "join",
+        route_after_join,
+        {"prepare_application": "prepare_application", "finalize": "finalize"},
     )
-    graph.add_edge("batch_research", "aggregate_research")
-    graph.add_edge("skip_research", "aggregate_research")
-    graph.add_conditional_edges(
-        "aggregate_research",
-        route_batch_drafts,
-        {"batch_drafts": "batch_drafts", "skip_drafts": "skip_drafts"},
-    )
-    graph.add_edge("batch_drafts", "aggregate_outreach")
-    graph.add_edge("skip_drafts", "aggregate_outreach")
-    graph.add_edge("aggregate_outreach", "outreach_review")
-
-    graph.add_edge("optimize_resume", "application_review")
-
     graph.add_conditional_edges(
         "prepare_application",
         dispatch_app_answers,

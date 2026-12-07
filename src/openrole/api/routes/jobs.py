@@ -7,15 +7,29 @@ from pydantic import BaseModel
 
 from openrole.agents.job_ingestion import JobIngestionError, ingest_job
 from openrole.api.activity_store import log as act_log
-from openrole.api.serialize import contact_to_dict, job_to_dict, outreach_to_dict, pipeline_state_for_job
+from openrole.api.serialize import (
+    contact_to_dict,
+    job_to_dict,
+    job_to_list_dict,
+    outreach_to_dict,
+    pipeline_state_for_job,
+)
 from openrole.db.models import Contact, JobStatus
 from openrole.db.repository import (
+    archive_stale_discovered_jobs,
+    batch_pipeline_counts_for_jobs,
     delete_job,
+    get_contact_shared_jobs,
     get_job_with_company,
     list_contacts_for_job,
+    sibling_contact_ids,
     list_jobs_for_tracker,
     list_outreach_drafts,
+    list_visible_jobs_for_company,
+    update_job_kanban_column,
     update_job_status,
+    sync_kanban_column_from_job,
+    resolve_kanban_column,
 )
 from openrole.db.session import session_scope
 
@@ -31,11 +45,42 @@ class StatusBody(BaseModel):
     status: str
 
 
+class KanbanBody(BaseModel):
+    column: str
+
+
+class StaleHygieneBody(BaseModel):
+    max_age_days: int | None = None
+
+
 @router.get("/jobs")
-def list_jobs(limit: int = 200):
+def list_jobs(limit: int = 500):
+    """List jobs for Jobs/Signal — slim payloads (full blobs on GET /jobs/{id})."""
     with session_scope() as session:
         jobs = list_jobs_for_tracker(session, status="all", limit=limit)
-        return {"jobs": [job_to_dict(j) for j in jobs]}
+        counts = batch_pipeline_counts_for_jobs(session, jobs)
+        out = []
+        for j in jobs:
+            payload = job_to_list_dict(j)
+            c = counts.get(j.id) or {}
+            contact_count = int(c.get("contact_count") or 0)
+            draft_count = int(c.get("draft_count") or 0)
+            researched_count = int(c.get("researched_count") or 0)
+            payload["pipeline"] = pipeline_state_for_job(
+                j,
+                draft_count=draft_count,
+                contact_count=contact_count,
+                researched_count=researched_count,
+            )
+            payload["contact_count"] = contact_count
+            payload["draft_count"] = draft_count
+            sent_email_count = int(c.get("sent_email_count") or 0)
+            tracker = dict((j.raw_payload or {}).get("tracker") or {})
+            payload["sent_email_count"] = sent_email_count
+            payload["outreach_sent"] = bool(tracker.get("outreach_sent")) or sent_email_count > 0
+            payload["kanban_column"] = resolve_kanban_column(j, sent_email_count=sent_email_count)
+            out.append(payload)
+        return {"jobs": out}
 
 
 @router.get("/jobs/{job_id}")
@@ -50,6 +95,12 @@ def get_job(job_id: str):
             else []
         )
         drafts = list_outreach_drafts(session, job_id=job_id, limit=50)
+        company_jobs = (
+            list_visible_jobs_for_company(session, job.company_id)
+            if job.company_id
+            else []
+        )
+        job_title_by_id = {j.id: j.title for j in company_jobs}
         contact_by_id = {c.id: c for c in contacts}
         draft_payload = []
         for d in drafts:
@@ -57,10 +108,29 @@ def get_job(job_id: str):
             draft_payload.append(outreach_to_dict(d, c or contact_by_id.get(d.contact_id or "")))
         return {
             "job": job_to_dict(job),
-            "contacts": [contact_to_dict(c) for c in contacts],
+            "contacts": [
+                contact_to_dict(
+                    c,
+                    override_job_id=job_id,
+                    override_job_title=job.title,
+                    job_title_by_id=job_title_by_id,
+                    shared_jobs=get_contact_shared_jobs(
+                        session,
+                        c,
+                        current_job_id=job_id,
+                        job_titles=job_title_by_id,
+                    ),
+                    sibling_contact_ids=sibling_contact_ids(session, c),
+                )
+                for c in contacts
+            ],
             "drafts": draft_payload,
             "draft_count": len(drafts),
             "pipeline": pipeline_state_for_job(job, contacts, draft_count=len(drafts)),
+            "company_jobs": [
+                {"id": j.id, "title": j.title, "status": j.status.value if hasattr(j.status, "value") else str(j.status)}
+                for j in company_jobs
+            ],
         }
 
 
@@ -72,11 +142,32 @@ def ingest(body: IngestBody):
     except JobIngestionError as exc:
         act_log(str(exc), level="err")
         raise HTTPException(400, str(exc)) from exc
+    except Exception as exc:
+        act_log(f"Ingest failed: {exc}", level="err")
+        raise HTTPException(500, f"Ingest failed: {exc}") from exc
     jid = result["job_id"]
     act_log(f"Saved role {jid[:8]}…", level="ok", icon="check")
     with session_scope() as session:
         job = get_job_with_company(session, jid)
         return {"job_id": jid, "job": job_to_dict(job) if job else None}
+
+
+@router.post("/jobs/hygiene/stale")
+def hygiene_stale(body: StaleHygieneBody = StaleHygieneBody()):
+    """Archive discovered/researching jobs whose posted date is older than max age.
+
+    Does not touch Applied / Interview / Offer. Unknown posted dates are kept.
+    """
+    from openrole.config import get_settings
+
+    days = body.max_age_days if body.max_age_days is not None else None
+    if days is None:
+        days = int(get_settings().scout_max_age_days or 30)
+    result = archive_stale_discovered_jobs(max_age_days=int(days))
+    archived = int(result.get("archived") or 0)
+    if archived:
+        act_log(f"Archived {archived} stale discovered role(s)", icon="archive")
+    return result
 
 
 @router.delete("/jobs/{job_id}")
@@ -85,14 +176,71 @@ def remove_job(job_id: str):
         if not delete_job(session, job_id):
             raise HTTPException(404, "Job not found")
     act_log(f"Removed role {job_id[:8]}…", level="warn")
+    try:
+        from openrole.vault.sync import trigger_vault_export
+        from openrole.vault.export import export_scout_intelligence_note
+
+        export_scout_intelligence_note()
+        trigger_vault_export(global_refresh=True, debounce=True)
+    except Exception:
+        pass
     return {"deleted": True}
 
 
 @router.patch("/jobs/{job_id}/status")
 def patch_status(job_id: str, body: StatusBody):
+    from openrole.db.repository import maybe_autoseed_followups
+
     with session_scope() as session:
         try:
             job = update_job_status(session, job_id, JobStatus(body.status))
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
-        return {"job": job_to_dict(job)}
+        counts = batch_pipeline_counts_for_jobs(session, [job])
+        sent_email_count = int((counts.get(job.id) or {}).get("sent_email_count") or 0)
+        sync_kanban_column_from_job(session, job, sent_email_count=sent_email_count)
+        job = get_job_with_company(session, job_id) or job
+        payload = {"job": job_to_dict(job)}
+    # After commit — seed follow-ups when newly Applied
+    if body.status == "applied":
+        seeded = maybe_autoseed_followups(job_id)
+        if seeded:
+            payload["followups_seeded"] = True
+            payload["followups"] = seeded.get("followups")
+    return payload
+
+
+@router.patch("/jobs/{job_id}/kanban")
+def patch_kanban(job_id: str, body: KanbanBody):
+    from openrole.db.repository import maybe_autoseed_followups
+
+    with session_scope() as session:
+        try:
+            job = update_job_kanban_column(session, job_id, body.column)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        job = get_job_with_company(session, job_id) or job
+        counts = batch_pipeline_counts_for_jobs(session, [job])
+        sent_email_count = int((counts.get(job.id) or {}).get("sent_email_count") or 0)
+        d = job_to_dict(job)
+        tracker = dict((job.raw_payload or {}).get("tracker") or {})
+        d["kanban_column"] = tracker.get("kanban_column") or resolve_kanban_column(
+            job, sent_email_count=sent_email_count
+        )
+        d["outreach_sent"] = bool(tracker.get("outreach_sent")) or sent_email_count > 0
+        d["sent_email_count"] = sent_email_count
+        payload = {"job": d}
+    if body.column == "applied":
+        seeded = maybe_autoseed_followups(job_id)
+        if seeded:
+            payload["followups_seeded"] = True
+            payload["followups"] = seeded.get("followups")
+    act_log(
+        f"Pipeline board · {body.column.replace('_', ' ')} · {job.title[:40]}",
+        level="ok",
+        icon="columns",
+        job_id=job_id,
+        company=job.company.name if job.company else None,
+        role=job.title,
+    )
+    return payload

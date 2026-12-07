@@ -2,7 +2,7 @@
 
 import openrole.db.session as db_session
 from openrole.config import clear_settings_cache
-from openrole.db.models import Job, JobStatus
+from openrole.db.models import JobStatus
 from openrole.db.repository import list_jobs_for_tracker, update_job_status
 from openrole.db.session import init_db, session_scope
 from openrole.schemas.job import ParsedJob

@@ -37,13 +37,38 @@ def settings_status():
             {"key": "apollo", "name": "Apollo", "ok": s.apollo_enabled and apollo_client.is_configured()},
             {"key": "tavily", "name": "Tavily", "ok": bool(s.tavily_api_key)},
             {"key": "notion", "name": "Notion", "ok": bool(s.notion_api_key)},
+            {
+                "key": "career_ops",
+                "name": "career-ops bridge",
+                "ok": _career_ops_bridge_ok(),
+            },
         ],
         "profile": profile_status(),
         "careershift_daemon": _careershift_daemon_status(),
         "handshake_daemon": _handshake_daemon_status(),
         "browser_daemon_on_demand": _browser_daemon_on_demand(),
+        "career_ops_bridge": _career_ops_bridge_status(),
         "usage": _merged_usage(),
     }
+
+
+def _career_ops_bridge_ok() -> bool:
+    from openrole.integrations.career_ops_bridge import bridge_status
+
+    return bool(bridge_status().get("configured"))
+
+
+def _career_ops_bridge_status() -> dict:
+    from openrole.integrations.career_ops_bridge import bridge_status
+
+    status = bridge_status(include_version=True)
+    status["scout_include_career_ops"] = get_settings().scout_include_career_ops
+    status["scout_career_ops_max_merge"] = get_settings().scout_career_ops_max_merge
+    status["scout_career_ops_invoke_scan"] = get_settings().scout_career_ops_invoke_scan
+    status["scout_max_age_days"] = get_settings().scout_max_age_days
+    status["scout_join_window"] = get_settings().scout_join_window
+    status["auto_pdf_score_threshold"] = get_settings().auto_pdf_score_threshold
+    return status
 
 
 def _browser_daemon_on_demand() -> bool:

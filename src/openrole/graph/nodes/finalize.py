@@ -6,11 +6,13 @@ from datetime import UTC, datetime
 
 from openrole.db.repository import save_pipeline_run
 from openrole.db.session import session_scope
+from openrole.graph.routing import qualification_stop_reason
 from openrole.graph.state import OpenRoleState
 
 
 def finalize_node(state: OpenRoleState) -> dict:
     job_id = state.get("job_id")
+    stop_reason = qualification_stop_reason(state) if "join" not in (state.get("stages_completed") or []) else None
     run_meta = {
         "run_id": state.get("run_id"),
         "thread_id": state.get("thread_id"),
@@ -22,7 +24,9 @@ def finalize_node(state: OpenRoleState) -> dict:
         "resume_score": (state.get("resume_report") or {}).get("match_score"),
         "errors": state.get("errors") or [],
         "warnings": (state.get("warnings") or [])[-10:],
+        "stage_timings": state.get("stage_timings") or {},
         "interrupted": False,
+        "stop_reason": stop_reason,
     }
     if job_id:
         with session_scope() as session:
@@ -31,4 +35,5 @@ def finalize_node(state: OpenRoleState) -> dict:
     return {
         "pipeline_stage": "complete",
         "stages_completed": ["finalize"],
+        "stop_reason": stop_reason,
     }

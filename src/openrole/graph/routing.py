@@ -1,4 +1,26 @@
-"""Routing helpers for conditional edges."""
+"""Routing helpers for conditional edges.
+
+Pipeline shape (Dec 2026 revamp)::
+
+    START ─ ingest? ─ route_existing ─ liveness? ─ evaluate? ─┐
+                                                                │ (qualify gate)
+                    ┌──────────────── fanout ───────────────────┘
+                    │                    │                       │
+              people branch        resume branch          interview-prep branch
+   extract → discover → validate   optimize_resume          interview_prep
+   → persist → prepare_outreach         │                       │
+   → research → drafts                  │                       │
+                    │                    │                       │
+               people_done          resume_done                  │
+                    └──────────── join (waits for all) ──────────┘
+                                         │
+                       application answers? → finalize
+
+The three branches are independent (resume tailoring never needed contacts),
+so they run concurrently instead of back to back. Every branch always reaches
+its ``*_done`` node — skipped work short-circuits — so the join never waits on
+a branch that was not started.
+"""
 
 from __future__ import annotations
 
@@ -24,68 +46,138 @@ def route_after_ingest(state: OpenRoleState) -> Literal["route_existing", "final
     return "route_existing"
 
 
-def route_existing_job(state: OpenRoleState) -> Literal[
-    "extract_context",
-    "prepare_outreach",
-    "optimize_resume",
-    "prepare_application",
-    "finalize",
-]:
+def _has_branch_work(opts: PipelineOptions) -> bool:
+    return bool(
+        opts.run_people
+        or opts.run_research
+        or opts.run_outreach
+        or opts.run_resume
+        or opts.run_interview_prep
+        or opts.run_application_prep
+        or (opts.run_application and opts.application_questions)
+    )
+
+
+def qualification_stop_reason(state: OpenRoleState) -> str | None:
+    opts = pipeline_options(state)
+    if not opts.override_hard_stops and (state.get("liveness") or {}).get("status") == "expired":
+        return "The posting expired."
+    evaluation = state.get("evaluation") or {}
+    if state.get("qualify_block") and not opts.override_hard_stops:
+        if evaluation.get("error"):
+            return f"Evaluation failed: {evaluation['error']}"
+        return "The evaluation found a hard stop."
+    if opts.min_eval_score is None:
+        return None
+    try:
+        score = float(evaluation.get("score"))
+    except (TypeError, ValueError):
+        return "Evaluation did not produce a usable score."
+    if not score >= opts.min_eval_score:
+        return f"Evaluation scored {score:g}/5. This run requires {opts.min_eval_score:g}/5."
+    return None
+
+
+def route_after_qualify(state: OpenRoleState) -> Literal["fanout", "finalize"]:
+    if qualification_stop_reason(state):
+        return "finalize"
+    return "fanout" if _has_branch_work(pipeline_options(state)) else "finalize"
+
+
+def route_existing_job(state: OpenRoleState) -> Literal["check_liveness", "evaluate", "fanout", "finalize"]:
+    opts = pipeline_options(state)
+    if opts.run_liveness:
+        return "check_liveness"
+    if opts.run_evaluate:
+        return "evaluate"
+    return route_after_qualify(state)
+
+
+def route_after_liveness(state: OpenRoleState) -> Literal["evaluate", "fanout", "finalize"]:
+    opts = pipeline_options(state)
+    liveness = state.get("liveness") or {}
+    if liveness.get("status") == "expired" and not opts.override_hard_stops:
+        return "finalize"
+    if opts.run_evaluate:
+        return "evaluate"
+    return route_after_qualify(state)
+
+
+def route_after_evaluate(state: OpenRoleState) -> Literal["fanout", "finalize"]:
+    return route_after_qualify(state)
+
+
+def interview_prep_enabled(state: OpenRoleState) -> bool:
+    opts = pipeline_options(state)
+    if not opts.run_interview_prep:
+        return False
+    return not (state.get("qualify_block") and not opts.override_hard_stops)
+
+
+# --- People / outreach branch --------------------------------------------------
+
+
+def route_people_start(state: OpenRoleState) -> Literal["extract_context", "prepare_outreach", "people_done"]:
     opts = pipeline_options(state)
     if opts.run_people:
         return "extract_context"
     if opts.run_research or opts.run_outreach:
         return "prepare_outreach"
-    if opts.run_resume:
-        return "optimize_resume"
+    return "people_done"
+
+
+def route_after_extract(state: OpenRoleState) -> Literal["discover_candidates", "people_done"]:
+    return "discover_candidates" if state.get("search_context") else "people_done"
+
+
+def route_after_discover(state: OpenRoleState) -> Literal["validate_contacts", "people_done"]:
+    return "validate_contacts" if state.get("contact_candidates") else "people_done"
+
+
+def route_after_validate(state: OpenRoleState) -> Literal["persist_contacts", "people_done"]:
+    return "persist_contacts" if state.get("contacts") else "people_done"
+
+
+def route_after_persist(state: OpenRoleState) -> Literal["prepare_outreach", "people_done"]:
+    opts = pipeline_options(state)
+    if not state.get("contact_count"):
+        return "people_done"
+    if opts.run_research or opts.run_outreach:
+        return "prepare_outreach"
+    return "people_done"
+
+
+def route_after_prepare_outreach(state: OpenRoleState) -> Literal["batch_research", "batch_drafts", "people_done"]:
+    opts = pipeline_options(state)
+    if not state.get("contact_ids"):
+        return "people_done"
+    if opts.run_research:
+        return "batch_research"
+    if opts.run_outreach:
+        return "batch_drafts"
+    return "people_done"
+
+
+def route_after_research(state: OpenRoleState) -> Literal["batch_drafts", "people_done"]:
+    opts = pipeline_options(state)
+    return "batch_drafts" if opts.run_outreach and state.get("contact_ids") else "people_done"
+
+
+# --- Resume branch ---------------------------------------------------------------
+
+
+def route_resume_start(state: OpenRoleState) -> Literal["optimize_resume", "resume_done"]:
+    return "optimize_resume" if pipeline_options(state).run_resume else "resume_done"
+
+
+# --- After join -------------------------------------------------------------------
+
+
+def route_after_join(state: OpenRoleState) -> Literal["prepare_application", "finalize"]:
+    opts = pipeline_options(state)
     if opts.run_application and opts.application_questions:
         return "prepare_application"
     return "finalize"
-
-
-def route_after_persist(state: OpenRoleState) -> Literal["prepare_outreach", "optimize_resume", "finalize"]:
-    opts = pipeline_options(state)
-    if state.get("errors") and not state.get("contact_count"):
-        if opts.run_resume:
-            return "optimize_resume"
-        return "finalize"
-    if opts.run_research or opts.run_outreach:
-        return "prepare_outreach"
-    if opts.run_resume:
-        return "optimize_resume"
-    return "finalize"
-
-
-def route_after_outreach_workers(state: OpenRoleState) -> Literal["outreach_review", "finalize"]:
-    opts = pipeline_options(state)
-    if not opts.run_outreach:
-        return "finalize"
-    return "outreach_review"
-
-
-def route_after_resume(state: OpenRoleState) -> Literal["application_review", "finalize"]:
-    opts = pipeline_options(state)
-    if opts.run_application and opts.application_questions:
-        return "application_review"
-    return "finalize"
-
-
-def route_after_app_workers(state: OpenRoleState) -> Literal["finalize"]:
-    return "finalize"
-
-
-def dispatch_research(state: OpenRoleState):
-    sends = should_dispatch_research(state)
-    if sends:
-        return sends
-    return "skip_research"
-
-
-def dispatch_drafts(state: OpenRoleState):
-    sends = should_dispatch_drafts(state)
-    if sends:
-        return sends
-    return "skip_drafts"
 
 
 def dispatch_app_answers(state: OpenRoleState):
@@ -93,40 +185,6 @@ def dispatch_app_answers(state: OpenRoleState):
     if sends:
         return sends
     return "skip_app_answers"
-
-
-def should_dispatch_research(state: OpenRoleState) -> list:
-    from langgraph.types import Send
-
-    opts = pipeline_options(state)
-    if not opts.run_research:
-        return []
-    ids = state.get("contact_ids") or []
-    if not ids:
-        return []
-    return [Send("research_worker", {"job_id": state["job_id"], "contact_id": cid}) for cid in ids]
-
-
-def should_dispatch_drafts(state: OpenRoleState) -> list:
-    from langgraph.types import Send
-
-    opts = pipeline_options(state)
-    if not opts.run_outreach:
-        return []
-    ids = state.get("contact_ids") or []
-    if not ids:
-        return []
-    return [
-        Send(
-            "draft_worker",
-            {
-                "job_id": state["job_id"],
-                "contact_id": cid,
-                "max_draft_iterations": opts.max_draft_iterations,
-            },
-        )
-        for cid in ids
-    ]
 
 
 def should_dispatch_app_answers(state: OpenRoleState) -> list:
