@@ -227,6 +227,18 @@ def score_story(story: StarStory, query_tokens: list[str], jd_tokens: list[str])
     return s
 
 
+def _resume_text_with_lines(resume: dict[str, Any]) -> str:
+    """The profile collapses whitespace for prompts, which hides bullet lines;
+    text résumés are re-read with their lines so their bullets become stories."""
+    path = Path(str(resume.get("path") or ""))
+    if path.suffix.lower() in {".md", ".txt", ".tex"}:
+        try:
+            return path.read_text(encoding="utf-8", errors="replace")[:12_000]
+        except OSError:
+            pass
+    return resume.get("text") or ""
+
+
 def _stories_from_resumes(profile: dict[str, Any]) -> list[StarStory]:
     stories: list[StarStory] = []
     resumes = list(profile.get("resumes") or [])
@@ -234,7 +246,7 @@ def _stories_from_resumes(profile: dict[str, Any]) -> list[StarStory]:
     texts: list[tuple[str, str]] = []
     for r in resumes:
         label = r.get("label") or r.get("path") or "resume"
-        texts.append((str(label), r.get("text") or ""))
+        texts.append((str(label), _resume_text_with_lines(r)))
     if notes:
         texts.append(("profile.md", notes))
 

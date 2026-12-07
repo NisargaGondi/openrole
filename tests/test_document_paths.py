@@ -49,7 +49,11 @@ def test_prepare_html_for_iframe_injects_viewport_and_preview_css() -> None:
     assert "openrole-iframe-preview" in out
 
 
-def test_prepare_html_for_iframe_injects_onpage_styles_when_missing() -> None:
+def test_prepare_html_for_iframe_injects_onpage_styles_when_missing(tmp_path, monkeypatch) -> None:
+    # The style block comes from his on-page résumé template, which lives outside the repo.
+    template = tmp_path / "onpage-ml.html"
+    template.write_text("<html><head><style>:root { --font-family: Calibri, sans-serif; }</style></head></html>")
+    monkeypatch.setattr("openrole.agents.html_serve.onpage_ml_template_path", lambda: template)
     raw = (
         '<html><head><title>CV</title></head><body>'
         '<div class="section-title">Education</div>'

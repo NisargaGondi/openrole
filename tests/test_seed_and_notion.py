@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+import pytest
+
 from openrole.config import Settings
 from openrole.db.seed_companies import load_company_targets, seed_companies_from_file
 from openrole.sync.notion import _page_properties
@@ -9,6 +11,8 @@ from openrole.sync.notion import _page_properties
 
 def test_load_scout_targets_yaml():
     path = Path(__file__).resolve().parents[1] / "data" / "scout_targets.yaml"
+    if not path.is_file():
+        pytest.skip("data/scout_targets.yaml is his local target list (not in git)")
     companies = load_company_targets(path)
     assert len(companies) >= 100
     names = [c["name"] for c in companies]
