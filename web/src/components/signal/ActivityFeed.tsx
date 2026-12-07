@@ -2,15 +2,45 @@
 
 import { useEffect, useRef } from "react";
 import { Check, Circle } from "lucide-react";
+import { ResizableCard } from "@/components/signal/ResizableCard";
 import type { ActivityLine } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 type Stage = { tag: string; color: string };
 
-function classifyLine(message: string): Stage | null {
+const KNOWN_STAGE_TAGS = new Set([
+  "scout",
+  "careershift",
+  "tavily",
+  "apollo",
+  "research",
+  "draft",
+  "done",
+  "validate",
+  "apply",
+  "pipeline",
+  "live",
+]);
+
+function classifyLine(message: string, step?: string | null): Stage | null {
+  if (step) {
+    const s = step.toLowerCase();
+    if (s === "scout") return { tag: "Scout", color: "tag-coral" };
+    if (s === "apply") return { tag: "Apply", color: "tag-indigo" };
+    if (s === "pipeline" || s === "people" || s === "research" || s === "outreach")
+      return { tag: step.charAt(0).toUpperCase() + step.slice(1), color: "tag-violet" };
+  }
   const modelTag = message.match(/^\[([^\]]+)\]/);
-  if (modelTag && !modelTag[1].toLowerCase().includes("scout")) {
-    return { tag: modelTag[1], color: "tag-violet" };
+  if (modelTag) {
+    const inner = modelTag[1].trim();
+    // Job context tags look like "Company · Role" — not a stage.
+    if (inner.includes("·") || inner.includes(" - ")) {
+      /* fall through */
+    } else if (KNOWN_STAGE_TAGS.has(inner.toLowerCase()) || !inner.includes(" ")) {
+      if (!inner.toLowerCase().includes("scout") && KNOWN_STAGE_TAGS.has(inner.toLowerCase())) {
+        return { tag: inner, color: "tag-violet" };
+      }
+    }
   }
   const m = message.toLowerCase();
   if (m.includes("[scout]") || m.includes("scout signal") || m.includes("scout complete") || m.includes("jobspy"))
@@ -25,13 +55,30 @@ function classifyLine(message: string): Stage | null {
   return null;
 }
 
-function stripTimestamp(msg: string): string {
+/** Strip clock stamps and scout prefix only — keep [Company · Role] for fallback parsing. */
+function stripClock(msg: string): string {
   return msg
     .replace(/^\[\d{2}:\d{2}:\d{2}\]\s*/, "")
-    .replace(/^\[[^\]]+\]\s*/, "")
     .replace(/^\[scout\]\s*/i, "")
     .replace(/^▸\s*/, "")
     .trim();
+}
+
+function displayMessage(msg: string): string {
+  // Drop leading [Company · Role] from body when we render it separately.
+  // Do not strip arbitrary [tags] — those may be stage labels or useful context.
+  return stripClock(msg).replace(/^\[[^\]]*[·][^\]]*\]\s*/, "").trim();
+}
+
+function contextLabel(line: ActivityLine): string | null {
+  const company = (line.company || "").trim();
+  const role = (line.role || "").trim();
+  if (company && role) return `${company} · ${role}`;
+  if (company) return company;
+  if (role) return role;
+  const m = stripClock(line.message).match(/^\[([^\]]+)\]/);
+  if (m && (m[1].includes("·") || m[1].includes(" - "))) return m[1].trim();
+  return null;
 }
 
 type Props = {
@@ -39,9 +86,19 @@ type Props = {
   onClear?: () => void;
   busy?: boolean;
   busyLabel?: string;
+  fillHeight?: boolean;
+  /** Persist resize; defaults to live-activity. */
+  resizeKey?: string;
 };
 
-export function ActivityFeed({ lines, onClear, busy = false, busyLabel = "Running…" }: Props) {
+export function ActivityFeed({
+  lines,
+  onClear,
+  busy = false,
+  busyLabel = "Running…",
+  fillHeight = false,
+  resizeKey = "live-activity",
+}: Props) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const prevLen = useRef(0);
 
@@ -55,7 +112,14 @@ export function ActivityFeed({ lines, onClear, busy = false, busyLabel = "Runnin
   const visible = lines.slice(-40);
 
   return (
-    <div className="glass flex h-full max-h-[640px] flex-col rounded-2xl p-4">
+    <ResizableCard
+      storageKey={resizeKey}
+      fill={fillHeight}
+      minWidth={180}
+      minHeight={120}
+      className={cn(fillHeight && "h-full min-h-0")}
+    >
+      <div className={cn("glass flex h-full min-h-0 flex-col rounded-2xl p-4", !fillHeight && "max-h-[640px]")}>
       <div className="mb-3 flex shrink-0 items-center justify-between">
         <div className="flex items-center gap-2">
           <span className="relative flex h-2 w-2">
@@ -86,10 +150,11 @@ export function ActivityFeed({ lines, onClear, busy = false, busyLabel = "Runnin
         ) : (
           <ul className="space-y-3">
             {visible.map((line, i) => {
-              const stage = classifyLine(line.message);
+              const stage = classifyLine(line.message, line.step);
               const isDone = stage?.tag === "Done" || line.level === "ok";
               const isNew = i === visible.length - 1;
-              const text = stripTimestamp(line.message);
+              const text = displayMessage(line.message);
+              const ctx = contextLabel(line);
 
               return (
                 <li
@@ -108,16 +173,14 @@ export function ActivityFeed({ lines, onClear, busy = false, busyLabel = "Runnin
                     {isDone ? <Check className="h-3.5 w-3.5" /> : <Circle className="h-3 w-3" />}
                   </span>
                   <div className="min-w-0 flex-1">
-                    {(stage || line.level === "err") && (
-                      <div className="mb-1 flex flex-wrap items-center gap-2">
-                        {stage && <span className={cn("activity-tag", stage.color)}>{stage.tag}</span>}
-                        {line.level === "err" && <span className="activity-tag tag-err">Error</span>}
-                        <span className="text-[11px] text-slate-300/80">{line.ago}</span>
-                      </div>
-                    )}
-                    {!stage && line.level !== "err" && (
-                      <span className="mb-1 block text-[11px] text-slate-300/80">{line.ago}</span>
-                    )}
+                    <div className="mb-1 flex flex-wrap items-center gap-2">
+                      {stage && <span className={cn("activity-tag", stage.color)}>{stage.tag}</span>}
+                      {line.level === "err" && <span className="activity-tag tag-err">Error</span>}
+                      <span className="text-[11px] text-slate-300/80">{line.ago}</span>
+                    </div>
+                    {ctx ? (
+                      <p className="mb-0.5 truncate text-[11px] font-semibold text-sky-200/90">{ctx}</p>
+                    ) : null}
                     <p
                       className={cn(
                         "text-sm leading-relaxed",
@@ -142,8 +205,9 @@ export function ActivityFeed({ lines, onClear, busy = false, busyLabel = "Runnin
         onClick={() => (window.location.href = "/activity")}
         className="mt-3 shrink-0 text-left text-xs font-semibold text-indigo-600 dark:text-indigo-300 hover:underline"
       >
-        View all activity →
+        View all activity
       </button>
-    </div>
+      </div>
+    </ResizableCard>
   );
 }

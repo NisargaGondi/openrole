@@ -20,20 +20,29 @@ export type PipelineStreamOpts = {
 };
 
 export type PipelineProgress = {
+  qualify?: string;
   people?: string;
   research?: string;
   outreach?: string;
   apply?: string;
+  apply_assist?: string;
 };
 
 const STEP_LABELS: Record<string, string> = {
-  people: "people",
-  research: "research",
-  outreach: "outreach",
-  apply: "resume",
+  qualify: "Qualify",
+  people: "Find people",
+  research: "Research",
+  outreach: "Outreach",
+  apply: "Resume",
+  apply_assist: "Apply",
 };
 
-/** Skip stages already marked done — mirrors Streamlit checkbox behavior. */
+/** Skip stages already marked done — mirrors Streamlit checkbox behavior.
+
+Returns null only when qualify + people/research/outreach/(resume) + apply_assist
+are all done. When SSE stages are done but Apply is still pending, returns empty
+SSE opts so the header never claims "Pipeline complete".
+*/
 export function remainingPipelineOpts(
   pipeline: PipelineProgress,
   includeResume = true,
@@ -42,27 +51,72 @@ export function remainingPipelineOpts(
   const run_research = pipeline.research !== "done";
   const run_outreach = pipeline.outreach !== "done";
   const run_resume = includeResume && pipeline.apply !== "done";
-  if (!run_people && !run_research && !run_outreach && !run_resume) {
+  const qualifyDone = pipeline.qualify === "done";
+  const ssePending = run_people || run_research || run_outreach || run_resume;
+  const applyAssistPending =
+    pipeline.apply_assist != null && pipeline.apply_assist !== "done";
+
+  if (qualifyDone && !ssePending && !applyAssistPending) {
     return null;
   }
+
   return {
     run_people,
     run_research,
     run_outreach,
     run_resume,
+    // Omit resume_labels → API uses PIPELINE_RESUME_LABELS (ML / SDE / AISec).
     auto_approve: true,
   };
 }
 
-export function describeRemainingSteps(pipeline: PipelineProgress, includeResume = true): string {
+/** Ordered remaining step keys for CTA / logging (no arrow chains). */
+export function remainingStepKeys(
+  pipeline: PipelineProgress,
+  includeResume = true,
+): string[] {
   const opts = remainingPipelineOpts(pipeline, includeResume);
-  if (!opts) return "All pipeline steps complete";
+  if (!opts) return [];
   const parts: string[] = [];
-  if (opts.run_people) parts.push(STEP_LABELS.people);
-  if (opts.run_research) parts.push(STEP_LABELS.research);
-  if (opts.run_outreach) parts.push(STEP_LABELS.outreach);
-  if (opts.run_resume) parts.push(STEP_LABELS.apply);
-  return parts.join(" → ");
+  if (pipeline.qualify !== "done") parts.push("qualify");
+  if (opts.run_people) parts.push("people");
+  if (opts.run_research) parts.push("research");
+  if (opts.run_outreach) parts.push("outreach");
+  if (opts.run_resume) parts.push("apply");
+  if (pipeline.apply_assist && pipeline.apply_assist !== "done") {
+    parts.push("apply_assist");
+  }
+  return parts;
+}
+
+/** Student-facing primary CTA — one next step, never a → chain. */
+export function pipelineCtaLabel(pipeline: PipelineProgress, includeResume = true): string {
+  const keys = remainingStepKeys(pipeline, includeResume);
+  if (!keys.length) return "Pipeline complete";
+  if (keys[0] === "qualify" && keys.length === 1) return "Qualify first";
+  if (keys[0] === "apply_assist" && keys.length === 1) return "Finish apply";
+  // Full early pipeline still pending → one clear action
+  const sseKeys = keys.filter((k) => k !== "apply_assist" && k !== "qualify");
+  if (
+    keys[0] === "qualify" ||
+    (keys[0] === "people" && sseKeys.length >= 3)
+  ) {
+    return "Run pipeline";
+  }
+  const next = STEP_LABELS[keys[0]] ?? keys[0];
+  return `Continue ${next.toLowerCase()}`;
+}
+
+export function describeRemainingSteps(pipeline: PipelineProgress, includeResume = true): string {
+  const keys = remainingStepKeys(pipeline, includeResume);
+  if (!keys.length) return "All pipeline steps complete";
+  return keys.map((k) => STEP_LABELS[k] ?? k).join(", ");
+}
+
+/** True when there is at least one SSE stage left to run. */
+export function hasRemainingSseSteps(opts: PipelineStreamOpts | null): boolean {
+  if (!opts) return false;
+  return Boolean(opts.run_people || opts.run_research || opts.run_outreach || opts.run_resume);
 }
 
 export function streamPipeline(
@@ -117,6 +171,44 @@ export function streamPipeline(
   };
 }
 
+export async function retryPipeline(
+  jobId: string,
+  attemptId: string,
+  onEvent: (ev: PipelineEvent) => void,
+) {
+  const response = await fetch(`${API}/api/jobs/${jobId}/pipeline/retry`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ attempt_id: attemptId }),
+  });
+  if (!response.ok || !response.body) {
+    const error = await response.json().catch(() => null);
+    throw new Error(error?.detail || "Could not retry preparation.");
+  }
+
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let pending = "";
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      pending += value;
+      const events = pending.split("\n\n");
+      pending = events.pop() ?? "";
+      for (const event of events) {
+        if (!event.startsWith("data: ")) continue;
+        const parsed = JSON.parse(event.slice(6)) as PipelineEvent;
+        onEvent(parsed);
+        if (["done", "cancelled", "error"].includes(parsed.type)) return;
+      }
+    }
+    throw new Error("Lost the preparation connection. Check this role for its latest status.");
+  } finally {
+    await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+}
+
 export function fullPipelineOpts(includeResume = true) {
   return {
     run_people: true,
@@ -137,7 +229,11 @@ export function pipelineOptsForStep(step: string) {
       return { run_people: false, run_research: false, run_outreach: true, run_resume: false };
     case "apply":
       return { run_people: false, run_research: false, run_outreach: false, run_resume: true };
+    case "apply_assist":
+      // Draft / fill / interview prep are button-driven APIs, not SSE.
+      return { run_people: false, run_research: false, run_outreach: false, run_resume: false };
     default:
-      return { run_people: true, run_research: true, run_outreach: true, run_resume: false };
+      // Never imply a multi-stage run from an unknown step label.
+      return { run_people: false, run_research: false, run_outreach: false, run_resume: false };
   }
 }

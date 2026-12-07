@@ -8,32 +8,66 @@ import { ResumeScoreBadge } from "@/components/signal/ResumeScoreBadge";
 import { usePipelineRun } from "@/components/signal/PipelineRunProvider";
 import {
   describeRemainingSteps,
+  hasRemainingSseSteps,
+  pipelineCtaLabel,
   remainingPipelineOpts,
+  retryPipeline,
   streamPipeline,
 } from "@/lib/pipelineStream";
+import { cn } from "@/lib/utils";
 
 type Props = {
   job: Job;
   pipeline: PipelineState;
   onRefresh?: () => void;
   onLog?: (msg: string) => void;
+  /** Signal home: title + CTAs only. Scores live in Qualify. */
+  compact?: boolean;
 };
 
-export function JobHeaderCard({ job, pipeline, onRefresh, onLog }: Props) {
+export function JobHeaderCard({ job, pipeline, onRefresh, onLog, compact = false }: Props) {
   const { isRunning, cancelling, startRun, finishRun, requestCancel } = usePipelineRun();
   const running = isRunning(job.id);
+  const attempt = job.pipeline_attempt;
+  const retryId = attempt?.can_retry ? attempt.id : undefined;
 
   const scoutScore = job.scout_score;
   const resumeScore = job.resume_score;
   const displayScore = resumeScore ?? scoutScore;
-  const skills = job.resume_skills ?? (displayScore != null ? Math.min(displayScore + 5, 98) : null);
-  const exp = job.resume_experience ?? (displayScore != null ? Math.max(displayScore - 3, 70) : null);
-  const culture = job.resume_culture ?? (displayScore != null ? Math.max(displayScore - 9, 65) : null);
-  const loc = job.locations?.[0] ?? "Remote";
+  const loc = job.locations?.[0] ?? null;
 
   const remaining = remainingPipelineOpts(pipeline, true);
   const remainingLabel = describeRemainingSteps(pipeline, true);
   const allComplete = !remaining;
+  const canStream = hasRemainingSseSteps(remaining);
+  const qualifyPending = pipeline.qualify !== "done";
+  const applyAssistOnly =
+    Boolean(remaining) &&
+    !canStream &&
+    !qualifyPending &&
+    pipeline.apply_assist != null &&
+    pipeline.apply_assist !== "done";
+  const qualifyOnly = Boolean(remaining) && !canStream && qualifyPending;
+
+  const retryPreparation = async () => {
+    if (running || !retryId) return;
+    startRun({
+      jobId: job.id,
+      step: attempt?.step ?? "pipeline",
+      company: job.company ?? undefined,
+      role: job.title ?? undefined,
+    });
+    try {
+      await retryPipeline(job.id, retryId, (ev) => {
+        if ("message" in ev) onLog?.(ev.message);
+      });
+    } catch (error) {
+      onLog?.(error instanceof Error ? error.message : "Could not retry preparation.");
+    } finally {
+      finishRun(job.id);
+      onRefresh?.();
+    }
+  };
 
   const runFullPipeline = () => {
     if (running) return;
@@ -41,26 +75,41 @@ export function JobHeaderCard({ job, pipeline, onRefresh, onLog }: Props) {
       onLog?.("All pipeline steps are already complete for this role.");
       return;
     }
-    startRun({ jobId: job.id, step: "pipeline", company: job.company ?? undefined });
+    if (!canStream) {
+      if (applyAssistOnly) {
+        onLog?.(
+          "People/outreach/resume are done — finish Apply (form draft) from the Apply stage or Jobs → Application.",
+        );
+        return;
+      }
+      onLog?.("Qualify this role first, then continue the pipeline.");
+      return;
+    }
+    startRun({
+      jobId: job.id,
+      step: "pipeline",
+      company: job.company ?? undefined,
+      role: job.title ?? undefined,
+    });
     onLog?.(`Starting pipeline: ${remainingLabel}…`);
     const close = streamPipeline(job.id, remaining, (ev) => {
       if (ev.type === "log" || ev.type === "start") onLog?.(ev.message);
       if (ev.type === "cancelling") onLog?.(ev.message);
       if (ev.type === "done") {
         onLog?.(ev.message);
-        finishRun();
+        finishRun(job.id);
         onRefresh?.();
         close();
       }
       if (ev.type === "cancelled") {
         onLog?.(ev.message);
-        finishRun();
+        finishRun(job.id);
         onRefresh?.();
         close();
       }
       if (ev.type === "error") {
         onLog?.(ev.message);
-        finishRun();
+        finishRun(job.id);
         close();
       }
     });
@@ -68,90 +117,130 @@ export function JobHeaderCard({ job, pipeline, onRefresh, onLog }: Props) {
 
   const cancelPipeline = () => {
     requestCancel(job.id).then((ok) => {
-      if (ok) onLog?.("Cancel requested — stopping after current step…");
+      if (ok) onLog?.("Cancel requested. Stopping after the current step…");
+      else onLog?.("Cancel failed — pipeline still running. Try again or check the API.");
     });
   };
 
-  const runButtonLabel = allComplete
-    ? "Pipeline complete"
-    : remainingLabel === "people → research → outreach → resume"
-      ? "Run full pipeline"
-      : `Continue: ${remainingLabel}`;
+  const runButtonLabel = pipelineCtaLabel(pipeline, true);
 
   return (
-    <div className="glass mb-4 rounded-2xl p-4 md:p-5">
-      <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
-        <div className="flex items-start gap-4">
-          <CompanyLogo domain={job.company_domain} company={job.company} size={56} />
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-lg font-bold text-slate-900 md:text-xl dark:text-white">
-                {job.title} · {job.company}
-              </h1>
-            </div>
-            <p className="mt-1 text-sm text-muted">
-              {loc} · Full-time · {job.status_label}
+    <div className={cn("glass rounded-2xl", compact ? "p-3" : "p-3 md:p-4")}>
+      <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+        <div className="flex min-w-0 items-start gap-3">
+          <CompanyLogo domain={job.company_domain} company={job.company} size={compact ? 40 : 48} />
+          <div className="min-w-0">
+            <h1 className="truncate text-lg font-semibold text-heading md:text-xl">
+              {job.title}
+              {job.company ? (
+                <span className="font-medium text-muted"> · {job.company}</span>
+              ) : null}
+            </h1>
+            <p className="mt-0.5 truncate text-sm text-muted">
+              {[loc, job.status_label].filter(Boolean).join(" · ")}
             </p>
-            <VisaTags visa={job.visa} size="md" className="mt-2" />
-            <ResumeScoreBadge job={job} className="mt-2" />
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <VisaTags visa={job.visa} size="sm" />
+              {!compact ? <ResumeScoreBadge job={job} /> : null}
+            </div>
           </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {job.source_url && (
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
+          {job.source_url ? (
             <a
               href={job.source_url}
               target="_blank"
               rel="noreferrer"
-              className="flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:border-indigo-200 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-200"
+              className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:border-sky-200 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-200"
             >
-              View Job <ExternalLink className="h-4 w-4" />
+              View job <ExternalLink className="h-3.5 w-3.5" />
             </a>
-          )}
+          ) : null}
           {running ? (
             <button
               type="button"
               onClick={cancelPipeline}
               disabled={cancelling}
-              className="flex items-center gap-1.5 rounded-full border border-red-200 bg-red-50 px-4 py-2 text-sm font-semibold text-red-600 disabled:opacity-70"
+              className="inline-flex items-center gap-1.5 rounded-full border border-red-200 bg-red-50 px-3 py-1.5 text-sm font-semibold text-red-600 disabled:opacity-70"
             >
               <XCircle className="h-4 w-4" /> {cancelling ? "Cancelling…" : "Cancel"}
             </button>
           ) : (
             <button
               type="button"
-              onClick={runFullPipeline}
-              disabled={allComplete}
-              className="btn-primary flex items-center gap-1.5 text-sm disabled:cursor-not-allowed disabled:opacity-60"
+              onClick={retryId ? retryPreparation : runFullPipeline}
+              disabled={!retryId && (allComplete || qualifyOnly)}
+              className="btn-primary inline-flex items-center gap-1.5 text-sm disabled:cursor-not-allowed disabled:opacity-60"
             >
-              <Play className="h-4 w-4 fill-current" /> {runButtonLabel}
+              <Play className="h-4 w-4 fill-current" /> {retryId ? "Retry preparation" : runButtonLabel}
             </button>
           )}
         </div>
       </div>
-      {displayScore != null && (
-        <div className="mt-4 flex flex-col gap-3 border-t border-indigo-100/80 pt-4 md:flex-row md:items-center md:gap-8 dark:border-indigo-500/20">
-          <div className="flex items-baseline gap-2">
-            <span className="text-3xl font-extrabold text-indigo-700 dark:text-indigo-300">{displayScore}</span>
-            <span className="text-sm font-semibold text-muted">
-              {resumeScore != null ? "Resume match" : "Scout score"}
-            </span>
-          </div>
-          <div className="flex flex-1 flex-col gap-2">
-            <div className="h-2 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
-              <div
-                className="h-full rounded-full bg-gradient-to-r from-indigo-500 via-violet-500 to-orange-400"
-                style={{ width: `${displayScore}%` }}
-              />
-            </div>
-            {skills != null && exp != null && culture != null && (
-              <div className="flex flex-wrap gap-4 text-xs text-muted">
-                <span>Skills <strong className="text-heading">{skills}%</strong></span>
-                <span>Experience <strong className="text-heading">{exp}%</strong></span>
-                <span>Culture <strong className="text-heading">{culture}%</strong></span>
+
+      {!compact && displayScore != null ? (
+        <div className="mt-3 space-y-1.5 border-t border-slate-200/70 pt-3 dark:border-slate-700/60">
+          <div className="flex flex-wrap items-baseline gap-4">
+            {resumeScore != null ? (
+              <div className="flex items-baseline gap-1.5">
+                <span className="text-xl font-semibold text-sky-700 dark:text-sky-300">{resumeScore}</span>
+                <span className="text-xs font-medium text-muted">Resume match /100</span>
               </div>
-            )}
+            ) : null}
+            {scoutScore != null ? (
+              <div className="flex items-baseline gap-1.5">
+                <span
+                  className={
+                    resumeScore != null
+                      ? "text-sm font-semibold text-muted"
+                      : "text-xl font-semibold text-sky-700 dark:text-sky-300"
+                  }
+                >
+                  {scoutScore}
+                </span>
+                <span className="text-xs font-medium text-muted">Fit /100</span>
+              </div>
+            ) : null}
           </div>
+          <div className="h-1.5 min-w-0 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
+            <div
+              className="h-full rounded-full bg-gradient-to-r from-sky-500 to-emerald-500"
+              style={{ width: `${Math.min(100, Math.max(0, displayScore))}%` }}
+            />
+          </div>
+          {job.jd_missing ? (
+            <p className="text-[11px] text-amber-700 dark:text-amber-300">
+              No job description from the source, so this score is from the title only and Autopilot skips it.{" "}
+              {job.source_url ? (
+                <a href={job.source_url} target="_blank" rel="noreferrer" className="underline">
+                  Read it on the posting
+                </a>
+              ) : null}
+            </p>
+          ) : null}
+          {job.fit_reject_reason ? (
+            <p className="text-[11px] text-amber-700 dark:text-amber-300">Not a fit: {job.fit_reject_reason}</p>
+          ) : job.fit_reasons?.length ? (
+            <p className="text-[11px] text-muted">Why: {job.fit_reasons.join(" · ")}</p>
+          ) : null}
+          {job.shortlist && job.shortlist.status !== "shortlist" ? (
+            <p className="text-[11px] text-amber-700 dark:text-amber-300">
+              Held for review · {job.shortlist.evidence
+                .filter((item) => item.status !== "shortlist")
+                .slice(0, 2)
+                .map((item) => item.reason)
+                .join(" · ")}
+            </p>
+          ) : null}
+          <p className="text-[10px] text-muted">Qualify uses a five-point scale.</p>
         </div>
+      ) : null}
+      {!running && (attempt?.status === "interrupted" || retryId) && (
+        <p role="status" className="mt-2 text-xs text-amber-700 dark:text-amber-300">
+          {retryId
+            ? "Preparation stopped. Retry to pick up from the work already saved."
+            : "Preparation was interrupted. Check the saved work and run the unfinished step."}
+        </p>
       )}
     </div>
   );

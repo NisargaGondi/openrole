@@ -11,6 +11,180 @@ export type ResumeAnalysis = {
   recommended_resume?: string | null;
 };
 
+export type ApplyResumePack = {
+  generated_at?: string;
+  company?: string;
+  role?: string;
+  file_stem?: string;
+  template?: string;
+  strongest?: {
+    resume_label?: string;
+    match_score?: number;
+    summary?: string;
+    gaps?: string[];
+    missing_keywords?: string[];
+    source?: string;
+    path?: string | null;
+    text_preview?: string;
+  };
+  updated?: {
+    match_score?: number;
+    summary?: string;
+    html_path?: string | null;
+    pdf_path?: string | null;
+    download_name?: string;
+    keywords_applied?: string[];
+    text_preview?: string;
+  };
+  delta?: {
+    reformulations?: { find: string; replace: string; reason?: string; keyword?: string }[];
+    cannot_add?: string[];
+    already_covered?: string[];
+    jd_keywords?: string[];
+    section_hints?: string[];
+    warnings?: string[];
+  };
+  warnings?: string[];
+  evidence_sources?: string[];
+  evaluation_rounds?: Array<{
+    round?: number;
+    coach_score?: number;
+    critic_score?: number;
+    yoe_penalty_detected?: boolean;
+    reframe_suggestions?: string[];
+  }>;
+  green_target?: number;
+  method?: string;
+  early_career_mode?: boolean;
+  deep_tailor?: {
+    status?: "pending" | "ready" | string;
+    requested_at?: string;
+    completed_at?: string;
+    brief_path?: string;
+    notes?: string | null;
+    instructions?: string;
+  } | null;
+  cursor_rewrite?: {
+    status?: "pending" | "running" | "done" | "error" | string;
+    method?: string;
+    updated_at?: string;
+    error?: string;
+  };
+};
+
+/** Liveness from career-ops bridge (job.raw_payload.liveness). */
+export type LivenessPayload = {
+  status?: "active" | "expired" | "uncertain" | string;
+  checked_at?: string | null;
+  results?: {
+    url?: string;
+    result?: string;
+    reason?: string;
+    code?: string;
+    via?: string;
+  }[];
+  source?: string;
+  reason?: string;
+  error?: string;
+};
+
+/** Machine Summary subset used by Qualify UI. */
+export type MachineSummary = {
+  company?: string;
+  role?: string;
+  score?: number | null;
+  legitimacy_tier?: string;
+  archetype?: string;
+  final_decision?: string;
+  hard_stops?: string[];
+  soft_gaps?: string[];
+  top_strengths?: string[];
+  risk_level?: string;
+  confidence?: string;
+  next_action?: string;
+  work_auth?: string;
+  discard_reasons?: string[];
+  advertised_comp?: string;
+};
+
+/** Evaluation from OpenRole qualify (job.raw_payload.evaluation). */
+export type EvaluationPayload = {
+  score?: number | null;
+  triage?: string | null;
+  legitimacy_tier?: string | null;
+  work_auth?: string | null;
+  hard_stops?: string[];
+  machine_summary?: MachineSummary | null;
+  report_markdown?: string | null;
+  evaluated_at?: string | null;
+  source?: string;
+  error?: string | null;
+};
+
+/** Interview prep pack (job.raw_payload.interview_prep). */
+export type InterviewPrepPayload = {
+  company?: string;
+  role?: string;
+  process_overview?: string;
+  audience_map?: string[];
+  likely_questions?: {
+    audience?: string;
+    question?: string;
+    tag?: string;
+    answer_angle?: string;
+  }[];
+  star_mapping?: {
+    audience?: string;
+    topic?: string;
+    story_title?: string;
+    fit?: string;
+    gap_note?: string;
+    cv_anchor?: string;
+  }[];
+  gaps_to_address?: string[];
+  markdown?: string;
+  markdown_path?: string | null;
+  generated_at?: string | null;
+  source?: string;
+};
+
+export type FollowupItem = {
+  id: string;
+  kind?: string;
+  channel?: string;
+  due_at: string;
+  subject?: string;
+  body?: string;
+  status?: string;
+  sequence?: number;
+  notes?: string;
+  drafted_at?: string | null;
+  /** Prefills Gmail compose — you press Send yourself. */
+  gmail_compose_url?: string | null;
+};
+
+/** Follow-up cadence drafts (job.raw_payload.followups) — never auto-sent. */
+export type FollowupsPayload = {
+  items?: FollowupItem[];
+  /** Present on slim GET /api/jobs list payloads (full `items` only on detail). */
+  item_count?: number;
+  cadence?: Record<string, number>;
+  tracker_status?: string;
+  applied_date?: string | null;
+  seeded_at?: string | null;
+  source?: string;
+};
+
+export type ShortlistAssessment = {
+  status: "shortlist" | "stretch" | "needs_evidence" | "ineligible";
+  evidence: {
+    kind: string;
+    reason: string;
+    quote: string;
+    status: ShortlistAssessment["status"];
+  }[];
+};
+
 export type Job = {
   id: string;
   title: string;
@@ -20,9 +194,18 @@ export type Job = {
   locations: string[];
   description: string | null;
   source_url: string | null;
+  apply_url?: string | null;
   status: string;
   status_label: string;
   scout_score: number | null;
+  /** Why the fit model scored this role as it did (config/scout_fit.yml). */
+  fit_reasons?: string[];
+  shortlist?: ShortlistAssessment;
+  shortlist_status?: ShortlistAssessment["status"];
+  fit_reject_reason?: string | null;
+  /** The source gave no real description (fit is title-only). */
+  jd_missing?: boolean;
+  jd_recovered_from?: string | null;
   scout_source: string | null;
   visa?: VisaSummary | null;
   resume_score: number | null;
@@ -32,7 +215,112 @@ export type Job = {
   resume_experience: number | null;
   resume_culture: number | null;
   created_at: string | null;
+  /** When the employer originally posted the role (if known). */
+  posted_at?: string | null;
   resume_report?: Record<string, unknown> | null;
+  liveness?: LivenessPayload | null;
+  evaluation?: EvaluationPayload | null;
+  interview_prep?: InterviewPrepPayload | null;
+  followups?: FollowupsPayload | null;
+  documents?: {
+    tailored_pdf_path?: string | null;
+    html_path?: string | null;
+    html_via?: string | null;
+    cover_letter_path?: string | null;
+    cover_letter_text?: string | null;
+    skill_gap?: Record<string, unknown>;
+    keyword_coverage?: Record<string, unknown>;
+    generated_at?: string | null;
+    source?: string;
+    apply_file_stem?: string | null;
+    apply_resume_ready?: boolean;
+  } | null;
+  apply_resume?: ApplyResumePack | null;
+  ats?: {
+    vendor?: string | null;
+    apply_url?: string | null;
+    manual_apply_url?: string | null;
+    board_url?: string | null;
+    resolution_source?: string | null;
+    confidence?: string | null;
+  } | null;
+  /** Live-scraped ATS form (Ashby/Greenhouse) — questions for drafting. */
+  application_form?: {
+    scraped_at?: string;
+    url?: string;
+    questions?: string[];
+    question_count?: number;
+    fields?: { id?: string; type?: string; label?: string; options?: string[] }[];
+  } | null;
+  application_package?: {
+    error?: string;
+    ready?: boolean;
+    finished_at?: string;
+  } | null;
+  /** Full draft object on detail; list endpoint may send `true` when present. */
+  application_draft?:
+    | {
+        answers?: {
+          question?: string;
+          answer?: string;
+          notes?: string | null;
+          star_story_id?: string | null;
+          star_score?: number | null;
+        }[];
+        tone_notes?: string | null;
+        knockout_warnings?: {
+          category?: string;
+          severity?: string;
+          message?: string;
+          text?: string;
+          hard_block?: boolean;
+        }[];
+        created_at?: string | null;
+        updated_at?: string | null;
+        [key: string]: unknown;
+      }
+    | boolean
+    | null;
+  /** Present on list endpoint enrichment. */
+  pipeline?: PipelineState;
+  pipeline_attempt?: {
+    id?: string;
+    status: string;
+    step: string;
+    node?: string;
+    started_at: string;
+    finished_at?: string;
+    can_retry?: boolean;
+  } | null;
+  contact_count?: number;
+  draft_count?: number;
+  /** Email outreach marked sent (People / Network). */
+  sent_email_count?: number;
+  outreach_sent?: boolean;
+  /** Analytics pipeline board column. */
+  kanban_column?: string;
+  /** Sort/filter signals derived at serialize time (no extra LLM). */
+  rank?: {
+    comp_min_usd?: number | null;
+    comp_max_usd?: number | null;
+    comp_label?: string | null;
+    apply_deadline?: string | null;
+    next_followup_due?: string | null;
+    posted_at?: string | null;
+    age_days?: number | null;
+    date_confidence?: "confirmed" | "unknown" | string;
+    date_unknown?: boolean;
+    repost_count?: number | null;
+    grad_years?: number[];
+    new_grad_friendly?: boolean;
+    relevance?: number | null;
+    company_tier?: number;
+    company_tier_label?: string;
+    /** Scout target group: forbes_30u30, startup, fortune, extra. */
+    company_group?: string | null;
+    /** Forbes 30 Under 30 cut or the other-startups list. */
+    startup_target?: boolean;
+  } | null;
 };
 
 export type Contact = {
@@ -40,6 +328,12 @@ export type Contact = {
   full_name: string;
   title: string | null;
   email: string | null;
+  email_ai_guess?: string | null;
+  careershift_email?: string | null;
+  careershift_email_fetched?: boolean;
+  careershift_email_manual?: boolean;
+  /** When true, Cursor may send the email draft for this contact. Default off. */
+  send_email_enabled?: boolean;
   linkedin_url: string | null;
   location: string | null;
   has_research: boolean;
@@ -47,7 +341,14 @@ export type Contact = {
   research_brief: Record<string, unknown> | null;
   tier: string | null;
   is_cmu_alumni?: boolean;
+  employment_status?: string | null;
+  employment_reason?: string | null;
   email_ai_generated?: boolean;
+  job_id?: string | null;
+  job_title?: string | null;
+  shared_jobs?: { id: string; title: string; outreach_sent?: boolean }[];
+  sibling_contact_ids?: string[];
+  linked_job_count?: number;
 };
 
 export type OutreachDraft = {
@@ -63,6 +364,25 @@ export type OutreachDraft = {
   generator?: string;
   job_id?: string;
   job_title?: string;
+  /** Voice check failed or research was low-confidence — read before sending. */
+  needs_review?: boolean;
+  voice_issues?: string[];
+  low_confidence_research?: boolean;
+  kind?: "cold" | "followup" | string;
+};
+
+export type DashboardNextAction = {
+  kind: string;
+  priority?: number;
+  job_id: string;
+  company?: string | null;
+  title?: string | null;
+  label: string;
+  detail: string;
+  cta: string;
+  href: string;
+  due_at?: string | null;
+  step?: string | null;
 };
 
 export type DashboardStats = {
@@ -72,6 +392,7 @@ export type DashboardStats = {
   pending_outreach: number;
   total_contacts: number;
   companies_total: number;
+  next_actions?: DashboardNextAction[];
 };
 
 export type NetworkCompany = {
@@ -125,6 +446,19 @@ export type SettingsResponse = {
   };
   browser_daemon_on_demand?: boolean;
   profile: Record<string, unknown>;
+  career_ops_bridge?: {
+    configured?: boolean;
+    career_ops_root?: string | null;
+    scout_include_career_ops?: boolean;
+    scout_max_age_days?: number;
+    scout_join_window?: string;
+    version?: {
+      local?: string | null;
+      remote?: string | null;
+      status?: string;
+      changelog?: string | null;
+    };
+  };
   usage: {
     services: { key: string; calls: number; est_cost_usd: number; rate_usd: number }[];
     total_est_cost_usd: number;
@@ -161,6 +495,13 @@ export type ActivityLine = {
   message: string;
   level: string;
   icon: string;
+  /** Company name for multi-pipeline Live Activity tags */
+  company?: string | null;
+  /** Role / job title */
+  role?: string | null;
+  /** Pipeline step label when known */
+  step?: string | null;
+  job_id?: string | null;
 };
 
 export type JobDetail = {
@@ -169,4 +510,5 @@ export type JobDetail = {
   drafts: OutreachDraft[];
   draft_count: number;
   pipeline: PipelineState;
+  company_jobs?: { id: string; title: string; status: string }[];
 };

@@ -16,11 +16,18 @@ type Props = {
 export function SearchPalette({ open, onClose }: Props) {
   const [query, setQuery] = useState("");
   const [jobs, setJobs] = useState<Job[]>([]);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (open) {
-      api.jobs().then((r) => setJobs(r.jobs)).catch(() => {});
+      api
+        .jobs()
+        .then((r) => {
+          setJobs(r.jobs);
+          setLoadError(null);
+        })
+        .catch((e) => setLoadError(e instanceof Error ? e.message : "Search unavailable"));
       setTimeout(() => inputRef.current?.focus(), 50);
     }
   }, [open]);
@@ -51,7 +58,7 @@ export function SearchPalette({ open, onClose }: Props) {
         className="glass-float w-full max-w-xl overflow-hidden rounded-2xl shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center gap-3 border-b border-indigo-100/80 px-4 py-3 dark:border-indigo-500/20">
+        <div className="flex items-center gap-3 border-b glass-divider px-4 py-3 dark:border-indigo-500/20">
           <Search className="h-5 w-5 text-indigo-500" />
           <input
             ref={inputRef}
@@ -66,15 +73,17 @@ export function SearchPalette({ open, onClose }: Props) {
           </button>
         </div>
         <ul className="max-h-[360px] overflow-y-auto p-2">
-          {results.length === 0 ? (
+          {loadError ? (
+            <li className="px-3 py-8 text-center text-sm text-red-600">{loadError}</li>
+          ) : results.length === 0 ? (
             <li className="px-3 py-8 text-center text-sm text-slate-500">No roles found</li>
           ) : (
             results.map((j) => (
               <li key={j.id}>
                 <Link
-                  href={`/?job=${j.id}&step=research`}
+                  href={`/jobs?job=${j.id}&view=role`}
                   onClick={() => {
-                    saveSession({ jobId: j.id, step: "research" });
+                    saveSession({ jobId: j.id, step: "qualify" });
                     onClose();
                   }}
                   className="flex items-center gap-3 rounded-xl px-3 py-2.5 transition hover:bg-indigo-50 dark:hover:bg-indigo-950/50"
@@ -92,8 +101,8 @@ export function SearchPalette({ open, onClose }: Props) {
             ))
           )}
         </ul>
-        <div className="border-t border-indigo-100/80 px-4 py-2 text-[10px] text-slate-400 dark:border-indigo-500/20">
-          Tip: ⌘K to search · Scout new roles from the Search page
+        <div className="border-t glass-divider px-4 py-2 text-[10px] text-slate-400 dark:border-indigo-500/20">
+          Tip: ⌘K to search · Find new roles on Scout
         </div>
       </div>
     </div>

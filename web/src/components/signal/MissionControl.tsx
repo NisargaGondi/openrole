@@ -1,43 +1,57 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ActivityFeed } from "@/components/signal/ActivityFeed";
+import { AutopilotBar } from "@/components/signal/AutopilotBar";
+import { TodayBar } from "@/components/signal/TodayBar";
 import { JobHeaderCard } from "@/components/signal/JobHeaderCard";
-import { NetworkFlowGraph } from "@/components/signal/NetworkFlowGraph";
+import { NextActionBanner } from "@/components/signal/NextActionBanner";
 import { PipelineRail } from "@/components/signal/PipelineRail";
-import { StepWorkspace } from "@/components/signal/StepWorkspace";
+import { SignalCenterPanel } from "@/components/signal/SignalCenterPanel";
+import { SplitGroup, SplitHandle, SplitPanel } from "@/components/signal/SplitLayout";
 import { api } from "@/lib/api";
 import { usePipelineRun } from "@/components/signal/PipelineRunProvider";
-import { stepLabel } from "@/lib/pipelineRun";
 import { loadSession, saveSession, sessionFromSearchParams } from "@/lib/session";
+import { loadLiveUpdatePrefs } from "@/lib/uiPrefs";
+import { useNarrow } from "@/lib/useNarrow";
+import { useVisibleInterval } from "@/lib/useVisibleInterval";
 import type { ActivityLine, Job, JobDetail } from "@/lib/types";
 
 export function MissionControl() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const narrow = useNarrow();
 
   const [jobs, setJobs] = useState<Job[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [detail, setDetail] = useState<JobDetail | null>(null);
-  const [activeStep, setActiveStep] = useState("research");
+  const [loadedDetail, setDetail] = useState<JobDetail | null>(null);
+  const detail = loadedDetail?.job.id === selectedId ? loadedDetail : null;
+  const detailRequest = useRef(0);
+  const [activeStep, setActiveStep] = useState("qualify");
   const [activity, setActivity] = useState<ActivityLine[]>([]);
-  const [localLogs, setLocalLogs] = useState<string[]>([]);
+  const [localLogs, setLocalLogs] = useState<
+    { message: string; company?: string | null; role?: string | null; job_id?: string | null }[]
+  >([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const { isRunning, activeRun } = usePipelineRun();
+  const [pollActivity, setPollActivity] = useState(false);
+  const { isRunning } = usePipelineRun();
   const running = isRunning(selectedId ?? undefined);
 
   const fromUrl = sessionFromSearchParams(searchParams);
 
   // Sync URL / sessionStorage when search params change (deferred to avoid sync setState in effect).
+  // Only adopt a job id after jobs have loaded and the id still exists.
   useEffect(() => {
     const stored = loadSession();
     queueMicrotask(() => {
-      setSelectedId(fromUrl.jobId ?? stored.jobId);
-      setActiveStep(fromUrl.step ?? stored.step ?? "research");
+      setActiveStep(fromUrl.step ?? stored.step ?? "qualify");
+      if (loading) return;
+      const candidate = [fromUrl.jobId, stored.jobId].find((id) => id && jobs.some((job) => job.id === id));
+      setSelectedId(candidate ?? jobs[0]?.id ?? null);
     });
-  }, [fromUrl.jobId, fromUrl.step]);
+  }, [fromUrl.jobId, fromUrl.step, jobs, loading]);
 
   const persist = useCallback(
     (jobId: string | null, step: string) => {
@@ -45,7 +59,12 @@ export function MissionControl() {
       const q = new URLSearchParams();
       if (jobId) q.set("job", jobId);
       if (step) q.set("step", step);
-      router.replace(`/?${q.toString()}`, { scroll: false });
+      const next = `/?${q.toString()}`;
+      if (typeof window !== "undefined") {
+        const cur = `${window.location.pathname}${window.location.search}`;
+        if (cur === next || (cur === "/" && next === "/?")) return;
+      }
+      router.replace(next, { scroll: false });
     },
     [router],
   );
@@ -59,23 +78,12 @@ export function MissionControl() {
     }
   }, []);
 
-  const loadJobs = useCallback(async () => {
-    setLoading(true);
+  const loadJobs = useCallback(async (opts?: { quiet?: boolean }) => {
+    if (!opts?.quiet) setLoading(true);
     try {
       const { jobs: list } = await api.jobs();
       setJobs(list);
       setError(null);
-      if (!list.length) {
-        setSelectedId(null);
-        return;
-      }
-      setSelectedId((current) => {
-        const candidate = current ?? loadSession().jobId;
-        if (candidate && list.some((j) => j.id === candidate)) {
-          return candidate;
-        }
-        return list[0].id;
-      });
     } catch (e) {
       setError(String(e));
     } finally {
@@ -84,31 +92,40 @@ export function MissionControl() {
   }, []);
 
   const loadDetail = useCallback(async (id: string) => {
+    const request = ++detailRequest.current;
     try {
       const d = await api.job(id);
+      if (request !== detailRequest.current) return;
       setDetail(d);
+      setError(null);
     } catch (e) {
-      setError(String(e));
+      if (request !== detailRequest.current) return;
+      const msg = e instanceof Error ? e.message : String(e);
+      setDetail(null);
+      if (/job not found/i.test(msg)) {
+        setSelectedId((cur) => (cur === id ? null : cur));
+        saveSession({ jobId: null });
+        setError(null);
+        return;
+      }
+      setError(msg);
     }
   }, []);
 
+  // Cold-load once; activity polls separately. Avoids remount refetch loops from URL sync.
   useEffect(() => {
-    queueMicrotask(() => {
-      void loadJobs();
-      void refreshActivity();
-    });
-    const t = setInterval(refreshActivity, 3000);
-    return () => clearInterval(t);
-  }, [loadJobs, refreshActivity]);
+    setPollActivity(loadLiveUpdatePrefs().pollActivity);
+    void loadJobs();
+    void refreshActivity();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- intentional cold-load only
+  }, []);
+
+  useVisibleInterval(refreshActivity, 8000, pollActivity);
 
   useEffect(() => {
     if (!selectedId) return;
     queueMicrotask(() => void loadDetail(selectedId));
-  }, [selectedId, loadDetail]);
-
-  useEffect(() => {
-    if (selectedId) persist(selectedId, activeStep);
-  }, [selectedId, activeStep, persist]);
+  }, [selectedId, running, loadDetail]);
 
   const setStep = (step: string) => {
     setActiveStep(step);
@@ -116,32 +133,73 @@ export function MissionControl() {
   };
 
   const appendLocalLog = (msg: string) => {
-    setLocalLogs((prev) => [...prev.slice(-30), msg]);
-    refreshActivity();
+    const selected = detail?.job ?? (selectedId ? jobs.find((j) => j.id === selectedId) : undefined);
+    setLocalLogs((prev) => [
+      ...prev.slice(-20),
+      {
+        message: msg,
+        company: selected?.company ?? null,
+        role: selected?.title ?? null,
+        job_id: selected?.id ?? selectedId,
+      },
+    ]);
+    void refreshActivity();
   };
 
   const displayActivity: ActivityLine[] = [
     ...activity,
-    ...localLogs.map((message, i) => ({
+    ...localLogs.map((entry, i) => ({
       id: 9000 + i,
       time: "",
       ago: "live",
-      message,
+      message: entry.message,
       level: "info",
       icon: "dot",
+      company: entry.company,
+      role: entry.role,
+      job_id: entry.job_id,
     })),
   ];
 
   if (loading) {
-    return <p className="py-20 text-center text-slate-500">Loading mission control…</p>;
+    return <p className="py-16 text-center text-sm text-muted">Loading…</p>;
+  }
+
+  if (error && !jobs.length) {
+    return (
+      <div className="glass mx-auto max-w-md rounded-2xl p-6 text-center">
+        <h2 className="text-lg font-semibold text-heading">Can&apos;t reach the API</h2>
+        <p className="mt-1.5 text-sm text-red-600">{error}</p>
+        <p className="mt-2 text-xs text-muted">Start the backend, then refresh this page.</p>
+        <button
+          type="button"
+          onClick={() => void loadJobs()}
+          className="btn-primary mt-5 inline-flex text-sm"
+        >
+          Retry
+        </button>
+      </div>
+    );
   }
 
   if (!jobs.length) {
     return (
-      <div className="glass mx-auto max-w-lg rounded-2xl p-8 text-center">
-        <h2 className="text-xl font-bold text-slate-800">No roles yet</h2>
-        <p className="mt-2 text-slate-500">Ingest a URL in Library or run Scout.</p>
-        <a href="/library" className="btn-primary mt-6 inline-block">Go to Library</a>
+      <div className="glass mx-auto max-w-md rounded-2xl p-6 text-center">
+        <h2 className="text-lg font-semibold text-heading">Start with one role</h2>
+        <p className="mt-1.5 text-sm text-muted">
+          Scout ~5 matches, or paste a posting. Then we show the next step.
+        </p>
+        <div className="mt-5 flex flex-wrap justify-center gap-2">
+          <a href="/scout" className="btn-primary inline-flex text-sm">
+            Open Scout
+          </a>
+          <a
+            href="/scout?mode=manual"
+            className="inline-flex rounded-full border border-slate-200 px-3 py-1.5 text-sm font-medium text-heading dark:border-slate-600"
+          >
+            Paste a posting
+          </a>
+        </div>
       </div>
     );
   }
@@ -151,69 +209,93 @@ export function MissionControl() {
     (selectedId ? jobs.find((j) => j.id === selectedId) : undefined);
 
   if (!job) {
-    return <p className="py-20 text-center text-slate-500">Loading role…</p>;
+    return <p className="py-16 text-center text-sm text-muted">Loading role…</p>;
   }
 
   return (
-    <div>
-      {error && <div className="mb-4 rounded-xl bg-red-50 px-4 py-2 text-sm text-red-700">{error}</div>}
+    <div className="signal-page">
+      {error && <div className="mb-2 shrink-0 rounded-xl bg-red-50 px-4 py-2 text-sm text-red-700">{error}</div>}
 
-      {(running || (activeRun && activeRun.jobId === selectedId)) && (
-        <div className="mb-4 flex flex-wrap items-center gap-3">
-          <span className="pipeline-chip flex items-center gap-2 rounded-full bg-orange-50 px-3 py-1.5 text-xs font-semibold text-orange-600 ring-1 ring-orange-200 dark:bg-orange-950/50 dark:text-orange-300">
-            <span className="relative flex h-2 w-2">
-              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-orange-400 opacity-75" />
-              <span className="relative inline-flex h-2 w-2 rounded-full bg-orange-500" />
-            </span>
-            {activeRun ? stepLabel(activeRun.step) : "Pipeline running…"}
-          </span>
-        </div>
-      )}
+      <div className="mb-2 shrink-0 space-y-2">
+        <TodayBar />
+        <AutopilotBar onQueued={appendLocalLog} />
+        {jobs.length > 1 ? (
+          <div className="flex items-center gap-2 px-0.5">
+            <label htmlFor="signal-job-switcher" className="shrink-0 text-[11px] font-semibold text-muted">
+              Role
+            </label>
+            <select
+              id="signal-job-switcher"
+              value={selectedId ?? job.id}
+              onChange={(e) => {
+                const id = e.target.value;
+                setSelectedId(id);
+                persist(id, activeStep);
+              }}
+              className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-white/80 px-2.5 py-1.5 text-xs font-medium text-heading dark:border-slate-600 dark:bg-slate-900"
+            >
+              {jobs.map((j) => (
+                <option key={j.id} value={j.id}>
+                  {(j.company || "Company") + " — " + (j.title || "Role")}
+                </option>
+              ))}
+            </select>
+          </div>
+        ) : null}
+        <JobHeaderCard
+          job={job}
+          pipeline={detail?.pipeline ?? { people: "pending", research: "pending", outreach: "pending", apply: "pending" }}
+          onRefresh={() => selectedId && loadDetail(selectedId)}
+          onLog={appendLocalLog}
+          compact
+        />
+        <NextActionBanner pipeline={detail?.pipeline} jobId={job.id} onStepClick={setStep} />
+      </div>
 
-      <JobHeaderCard
-        job={job}
-        pipeline={detail?.pipeline ?? { people: "pending", research: "pending", outreach: "pending", apply: "pending" }}
-        onRefresh={() => selectedId && loadDetail(selectedId)}
-        onLog={appendLocalLog}
-      />
-
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-        <div className="lg:col-span-3">
+      <SplitGroup
+        id="signal-main-v4"
+        orientation={narrow ? "vertical" : "horizontal"}
+        className="min-h-0 flex-1"
+      >
+        <SplitPanel
+          id="signal-rail"
+          defaultSize={narrow ? 18 : 16}
+          minSize={narrow ? 12 : 12}
+          maxSize={narrow ? 28 : 26}
+        >
           {detail && (
-            <PipelineRail pipeline={detail.pipeline} activeStep={activeStep} onStepClick={setStep} />
+            <PipelineRail pipeline={detail.pipeline} activeStep={activeStep} onStepClick={setStep} fillHeight />
           )}
-        </div>
-        <div className="lg:col-span-6">
+        </SplitPanel>
+        <SplitHandle />
+        <SplitPanel id="signal-center" defaultSize={narrow ? 55 : 64} minSize={narrow ? 30 : 40}>
           {detail && (
-            <>
-              <NetworkFlowGraph
-                job={detail.job}
-                contacts={detail.contacts}
-                pipeline={detail.pipeline}
-                activeStep={activeStep}
-                cmuAlumniCount={detail.contacts.filter((c) => c.is_cmu_alumni).length}
-                researchedCount={detail.contacts.filter((c) => c.has_research).length}
-              />
-
-              <StepWorkspace
-                step={activeStep}
-                detail={detail}
-                onRefresh={() => selectedId && loadDetail(selectedId)}
-                onLog={appendLocalLog}
-                onStepDone={setStep}
-              />
-            </>
+            <SignalCenterPanel
+              detail={detail}
+              activeStep={activeStep}
+              onRefresh={() => selectedId && loadDetail(selectedId)}
+              onLog={appendLocalLog}
+              onStepDone={setStep}
+            />
           )}
-        </div>
-        <div className="lg:col-span-3">
+        </SplitPanel>
+        <SplitHandle />
+        <SplitPanel
+          id="signal-activity"
+          defaultSize={narrow ? 27 : 20}
+          minSize={narrow ? 16 : 14}
+          maxSize={narrow ? 40 : 32}
+        >
           <ActivityFeed
             lines={displayActivity}
             busy={running}
             busyLabel="Pipeline running…"
             onClear={() => api.clearActivity().then(() => { setLocalLogs([]); refreshActivity(); })}
+            fillHeight
+            resizeKey="signal-live-activity"
           />
-        </div>
-      </div>
+        </SplitPanel>
+      </SplitGroup>
     </div>
   );
 }

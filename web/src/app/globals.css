@@ -1,33 +1,163 @@
 @import "tailwindcss";
 
 :root {
-  --background: #f8f7ff;
-  --foreground: #1e1b4b;
-  --text-body: #1e293b;
-  --text-muted: #475569;
-  --text-heading: #0f172a;
-  --indigo: #6366f1;
-  --indigo-dark: #4338ca;
+  /* Ocean blue + soft green brand (was lavender / indigo) */
+  --brand: #0b7ea8;
+  --brand-hover: #096687;
+  --brand-soft: rgba(11, 126, 168, 0.12);
+  --brand-ring: rgba(11, 126, 168, 0.28);
+  --accent: #2f9b78;
+  --accent-hover: #247a5e;
+  --accent-soft: rgba(47, 155, 120, 0.14);
+
+  --background: #f3f8fb;
+  --foreground: #0f2740;
+  --text-body: #1e3348;
+  --text-muted: #5a7188;
+  --text-heading: #0b1f33;
+  /* Legacy aliases — keep --indigo working for older CSS */
+  --indigo: var(--brand);
+  --indigo-dark: var(--brand-hover);
   --coral: #f97316;
-  --glass: rgba(255, 255, 255, 0.82);
-  --log-bg: linear-gradient(180deg, #1e1b4b 0%, #312e81 100%);
+  --glass-blur: blur(32px) saturate(1.7);
+  --glass-bg: linear-gradient(
+    145deg,
+    rgba(255, 255, 255, 0.82) 0%,
+    rgba(255, 255, 255, 0.56) 48%,
+    rgba(255, 255, 255, 0.7) 100%
+  );
+  --glass-bg-solid: rgba(255, 255, 255, 0.62);
+  --glass-border: rgba(255, 255, 255, 0.84);
+  --glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.95), inset 0 -1px 0 rgba(255, 255, 255, 0.2);
+  --glass-shadow:
+    0 14px 44px rgba(11, 126, 168, 0.08),
+    0 4px 14px rgba(15, 23, 42, 0.05);
+  --glass-nested-bg: rgba(255, 255, 255, 0.44);
+  --glass-nested-border: rgba(255, 255, 255, 0.64);
+  --log-bg: linear-gradient(180deg, #0a1628 0%, #0f3a52 100%);
   --activity-text: #e2e8f0;
+  --signal-chrome-h: 5.25rem;
+}
+
+@media (min-width: 1280px) {
+  :root {
+    --signal-chrome-h: 4.5rem;
+  }
 }
 
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --color-indigo: var(--indigo);
-  --color-indigo-dark: var(--indigo-dark);
+  --color-indigo: var(--brand);
+  --color-indigo-dark: var(--brand-hover);
   --color-coral: var(--coral);
+  --color-brand: var(--brand);
+  --color-accent: var(--accent);
   --font-sans: var(--font-geist-sans);
   --font-mono: var(--font-geist-mono);
+
+  /* Remap Tailwind indigo → ocean blue (existing utilities keep working) */
+  --color-indigo-50: #eef7fb;
+  --color-indigo-100: #d5ecf5;
+  --color-indigo-200: #aed9eb;
+  --color-indigo-300: #7bbfd9;
+  --color-indigo-400: #4a9fc0;
+  --color-indigo-500: #0b7ea8;
+  --color-indigo-600: #096687;
+  --color-indigo-700: #084f6a;
+  --color-indigo-800: #0a4158;
+  --color-indigo-900: #0c3649;
+  --color-indigo-950: #082433;
+
+  /* Remap Tailwind violet → soft sea green */
+  --color-violet-50: #eef9f4;
+  --color-violet-100: #d5f0e4;
+  --color-violet-200: #aee1cb;
+  --color-violet-300: #78c9a8;
+  --color-violet-400: #4aad88;
+  --color-violet-500: #2f9b78;
+  --color-violet-600: #247a5e;
+  --color-violet-700: #1e624c;
+  --color-violet-800: #1a4f3e;
+  --color-violet-900: #164134;
+  --color-violet-950: #0c261f;
 }
 
 body {
-  background: linear-gradient(165deg, #f8f7ff 0%, #f5f3ff 45%, #faf5ff 100%);
+  background: linear-gradient(165deg, #eaf4f8 0%, #f3f8fb 38%, #eef8f3 100%);
   color: var(--text-body);
   min-height: 100vh;
+}
+
+.signal-page {
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+  height: calc(100dvh - var(--signal-chrome-h) - 0.75rem);
+}
+
+@media (max-width: 1023px) {
+  .signal-page {
+    height: auto;
+    min-height: calc(100dvh - var(--signal-chrome-h) - 0.75rem);
+  }
+
+  .signal-panel {
+    min-height: min(52vh, 520px);
+  }
+}
+
+.signal-grid {
+  display: grid;
+  min-height: 0;
+  flex: 1;
+  gap: 0.5rem;
+  grid-template-columns: 1fr;
+}
+
+@media (min-width: 1024px) {
+  .signal-grid {
+    grid-template-columns: minmax(11rem, 1fr) minmax(0, 2.2fr) minmax(12rem, 1.1fr);
+    gap: 0.625rem;
+  }
+}
+
+.signal-panel {
+  display: flex;
+  min-height: 0;
+  height: 100%;
+  flex-direction: column;
+}
+
+.page-fit {
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+  height: calc(100dvh - var(--signal-chrome-h) - 0.75rem);
+}
+
+/* react-resizable-panels v4 separators — visible drag targets */
+[data-separator] {
+  flex: 0 0 auto;
+}
+[data-group][data-orientation="horizontal"] > [data-separator] {
+  width: 6px;
+  margin-inline: 2px;
+  border-radius: 999px;
+  cursor: col-resize;
+}
+[data-group][data-orientation="vertical"] > [data-separator] {
+  height: 6px;
+  margin-block: 2px;
+  border-radius: 999px;
+  cursor: row-resize;
+}
+
+@media (max-width: 1023px) {
+  .page-fit {
+    height: auto;
+    min-height: calc(100dvh - var(--signal-chrome-h) - 0.75rem);
+  }
 }
 
 .text-body {
@@ -51,47 +181,115 @@ body {
   color: var(--indigo);
 }
 
-.glass {
-  background: var(--glass);
-  backdrop-filter: blur(16px);
-  border: 1px solid rgba(99, 102, 241, 0.12);
-  box-shadow: 0 8px 40px rgba(99, 102, 241, 0.07);
+/* Instagram-style glossy glass surfaces.
+   Do NOT set position here — it overrides Tailwind absolute/fixed on the same node
+   (notifications dropdown used to inflate the top nav into a giant pill). */
+.glass,
+.glass-float {
+  background: var(--glass-bg);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-shadow), var(--glass-highlight);
 }
 
 .glass-float {
-  background: rgba(255, 255, 255, 0.88);
-  backdrop-filter: blur(20px) saturate(1.2);
-  border: 1px solid rgba(99, 102, 241, 0.15);
+  background: linear-gradient(
+    145deg,
+    rgba(255, 255, 255, 0.86) 0%,
+    rgba(255, 255, 255, 0.6) 50%,
+    rgba(255, 255, 255, 0.74) 100%
+  );
   box-shadow:
-    0 4px 6px rgba(99, 102, 241, 0.04),
-    0 20px 50px rgba(99, 102, 241, 0.12),
-    inset 0 1px 0 rgba(255, 255, 255, 0.8);
+    0 18px 50px rgba(11, 126, 168, 0.1),
+    0 6px 18px rgba(15, 23, 42, 0.05),
+    var(--glass-highlight);
 }
 
-.dark .glass-float {
-  background: rgba(15, 23, 42, 0.88);
-  border-color: rgba(99, 102, 241, 0.28);
-  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+.glass-nested {
+  background: var(--glass-nested-bg);
+  backdrop-filter: blur(20px) saturate(1.6);
+  -webkit-backdrop-filter: blur(20px) saturate(1.6);
+  border: 1px solid var(--glass-nested-border);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.7),
+    0 2px 8px rgba(11, 126, 168, 0.04);
+  transition:
+    background 0.2s ease,
+    border-color 0.2s ease,
+    box-shadow 0.2s ease;
+}
+
+.glass-nested:hover {
+  background: rgba(255, 255, 255, 0.55);
+  border-color: rgba(255, 255, 255, 0.78);
+}
+
+.glass-input {
+  background: rgba(255, 255, 255, 0.5);
+  backdrop-filter: blur(16px) saturate(1.5);
+  -webkit-backdrop-filter: blur(16px) saturate(1.5);
+  border: 1px solid rgba(255, 255, 255, 0.72);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65);
+}
+
+.glass-input:focus {
+  outline: none;
+  border-color: rgba(11, 126, 168, 0.45);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.75),
+    0 0 0 3px rgba(11, 126, 168, 0.15);
+}
+
+.glass-divider {
+  border-color: rgba(255, 255, 255, 0.45) !important;
+}
+
+.glass-chip-active {
+  background: rgba(15, 23, 42, 0.92);
+  color: #f8fafc;
+  box-shadow:
+    0 4px 14px rgba(15, 23, 42, 0.18),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+
+.glass-chip-idle {
+  color: #64748b;
+}
+
+.glass-chip-idle:hover {
+  background: rgba(255, 255, 255, 0.45);
+  color: var(--brand-hover);
+}
+
+/* Resizable cards — hover to reveal edge/corner handles; double-click resets */
+.resizable-card {
+  box-sizing: border-box;
+}
+
+.resizable-card:active {
+  user-select: none;
 }
 
 .signal-gradient-text {
-  background: linear-gradient(120deg, #4338ca, #6366f1, #f97316);
+  background: linear-gradient(120deg, #085578, #0b7ea8, #2f9b78);
   -webkit-background-clip: text;
+  background-clip: text;
   -webkit-text-fill-color: transparent;
 }
 
 .btn-primary {
-  background: linear-gradient(135deg, #6366f1, #f97316);
+  background: linear-gradient(135deg, #0b7ea8, #2f9b78);
   color: white;
   font-weight: 600;
   border-radius: 9999px;
   padding: 0.5rem 1.25rem;
-  box-shadow: 0 4px 16px rgba(249, 115, 22, 0.25);
+  box-shadow: 0 4px 16px rgba(11, 126, 168, 0.28);
   transition: transform 0.15s ease, box-shadow 0.15s ease;
 }
 .btn-primary:hover {
   transform: translateY(-1px);
-  box-shadow: 0 6px 24px rgba(249, 115, 22, 0.35);
+  box-shadow: 0 6px 24px rgba(47, 155, 120, 0.32);
 }
 
 .activity-log {
@@ -100,7 +298,7 @@ body {
   font-size: 0.875rem;
   line-height: 1.55;
   color: var(--activity-text);
-  border: 1px solid rgba(99, 102, 241, 0.35);
+  border: 1px solid rgba(11, 126, 168, 0.35);
   border-radius: 12px;
 }
 
@@ -115,8 +313,8 @@ body {
 }
 .tag-sky { background: rgba(56, 189, 248, 0.25); color: #bae6fd; }
 .tag-amber { background: rgba(251, 191, 36, 0.25); color: #fde68a; }
-.tag-violet { background: rgba(167, 139, 250, 0.25); color: #ddd6fe; }
-.tag-indigo { background: rgba(129, 140, 248, 0.25); color: #c7d2fe; }
+.tag-violet { background: rgba(47, 155, 120, 0.28); color: #bbf7d0; }
+.tag-indigo { background: rgba(11, 126, 168, 0.28); color: #bae6fd; }
 .tag-ok { background: rgba(52, 211, 153, 0.25); color: #a7f3d0; }
 .tag-coral { background: rgba(249, 115, 22, 0.22); color: #fed7aa; }
 .tag-slate { background: rgba(148, 163, 184, 0.2); color: #cbd5e1; }
@@ -133,9 +331,9 @@ body {
   border-color: rgba(16, 185, 129, 0.35);
 }
 .visa-tag-sponsor {
-  background: rgba(99, 102, 241, 0.15);
-  color: #4338ca;
-  border-color: rgba(99, 102, 241, 0.35);
+  background: rgba(11, 126, 168, 0.14);
+  color: #085578;
+  border-color: rgba(11, 126, 168, 0.35);
 }
 .visa-tag-unknown {
   background: rgba(245, 158, 11, 0.15);
@@ -153,9 +351,9 @@ body {
   border-color: rgba(52, 211, 153, 0.35);
 }
 .dark .visa-tag-sponsor {
-  background: rgba(129, 140, 248, 0.22);
-  color: #c7d2fe;
-  border-color: rgba(129, 140, 248, 0.4);
+  background: rgba(77, 179, 217, 0.2);
+  color: #a5e3f5;
+  border-color: rgba(77, 179, 217, 0.4);
 }
 .dark .visa-tag-unknown {
   background: rgba(251, 191, 36, 0.18);
@@ -190,9 +388,9 @@ body {
   border-color: rgba(239, 68, 68, 0.35);
 }
 .resume-score-scout {
-  background: rgba(99, 102, 241, 0.12);
-  color: #4338ca;
-  border-color: rgba(99, 102, 241, 0.3);
+  background: rgba(11, 126, 168, 0.12);
+  color: #085578;
+  border-color: rgba(11, 126, 168, 0.3);
 }
 .resume-score-none {
   background: rgba(148, 163, 184, 0.15);
@@ -215,9 +413,9 @@ body {
   border-color: rgba(248, 113, 113, 0.35);
 }
 .dark .resume-score-scout {
-  background: rgba(129, 140, 248, 0.22);
-  color: #c7d2fe;
-  border-color: rgba(129, 140, 248, 0.4);
+  background: rgba(77, 179, 217, 0.2);
+  color: #a5e3f5;
+  border-color: rgba(77, 179, 217, 0.4);
 }
 .dark .resume-score-none {
   background: rgba(100, 116, 139, 0.2);
@@ -242,18 +440,85 @@ body {
 }
 
 .dark {
-  --background: #0f172a;
-  --foreground: #f1f5f9;
-  --text-body: #e2e8f0;
-  --text-muted: #94a3b8;
-  --text-heading: #f8fafc;
-  --glass: rgba(15, 23, 42, 0.85);
-  --log-bg: linear-gradient(180deg, #020617 0%, #1e1b4b 100%);
+  --background: #071018;
+  --foreground: #e8f1f6;
+  --text-body: #d5e3ec;
+  --text-muted: #8aa0b2;
+  --text-heading: #f5fafc;
+  --brand: #4db3d9;
+  --brand-hover: #7bc8e4;
+  --brand-soft: rgba(77, 179, 217, 0.18);
+  --accent: #5ec4a0;
+  --accent-hover: #7dd4b4;
+  --accent-soft: rgba(94, 196, 160, 0.2);
+  --indigo: var(--brand);
+  --indigo-dark: var(--brand-hover);
+  --glass-blur: blur(36px) saturate(1.65);
+  --glass-bg: linear-gradient(
+    145deg,
+    rgba(10, 35, 48, 0.78) 0%,
+    rgba(7, 16, 24, 0.55) 50%,
+    rgba(12, 40, 52, 0.68) 100%
+  );
+  --glass-bg-solid: rgba(7, 16, 24, 0.58);
+  --glass-border: rgba(255, 255, 255, 0.14);
+  --glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.12), inset 0 -1px 0 rgba(255, 255, 255, 0.04);
+  --glass-shadow:
+    0 18px 48px rgba(0, 0, 0, 0.42),
+    0 4px 14px rgba(0, 0, 0, 0.22);
+  --glass-nested-bg: rgba(7, 16, 24, 0.4);
+  --glass-nested-border: rgba(255, 255, 255, 0.1);
+  --log-bg: linear-gradient(180deg, #02080d 0%, #0a2840 100%);
   --activity-text: #e2e8f0;
 }
 
+.dark .glass-float {
+  background: linear-gradient(
+    145deg,
+    rgba(10, 40, 52, 0.84) 0%,
+    rgba(7, 16, 24, 0.6) 50%,
+    rgba(12, 45, 56, 0.72) 100%
+  );
+  box-shadow:
+    0 22px 56px rgba(0, 0, 0, 0.5),
+    0 8px 20px rgba(0, 0, 0, 0.28),
+    var(--glass-highlight);
+}
+
+.dark .glass-nested {
+  background: var(--glass-nested-bg);
+  border-color: var(--glass-nested-border);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 2px 10px rgba(0, 0, 0, 0.2);
+}
+
+.dark .glass-nested:hover {
+  background: rgba(12, 45, 56, 0.5);
+  border-color: rgba(255, 255, 255, 0.16);
+}
+
+.dark .glass-input {
+  background: rgba(15, 23, 42, 0.45);
+  border-color: rgba(255, 255, 255, 0.12);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.dark .glass-chip-active {
+  background: rgba(255, 255, 255, 0.94);
+  color: #0f172a;
+  box-shadow:
+    0 4px 16px rgba(0, 0, 0, 0.35),
+    inset 0 1px 0 rgba(255, 255, 255, 0.5);
+}
+
+.dark .glass-chip-idle:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: #7dd4f0;
+}
+
 .dark body {
-  background: linear-gradient(165deg, #0f172a 0%, #1e1b4b 45%, #312e81 100%);
+  background: linear-gradient(165deg, #02080d 0%, #071018 42%, #0a2840 100%);
   color: var(--text-body);
 }
 
@@ -294,11 +559,6 @@ body {
   color: #1e293b;
 }
 
-.dark .glass {
-  border-color: rgba(99, 102, 241, 0.25);
-  box-shadow: 0 8px 40px rgba(0, 0, 0, 0.35);
-}
-
 @keyframes pulse-ring-soft {
   0%, 100% { opacity: 0.4; transform: scale(1); }
   50% { opacity: 0.8; transform: scale(1.05); }
@@ -307,12 +567,12 @@ body {
   animation: pulse-ring-soft 3s ease-in-out infinite;
 }
 
-.pipeline-banner {
-  animation: slide-down 0.35s ease-out;
+.pipeline-runs-chip {
+  animation: pipeline-chip-in 0.3s ease-out;
 }
-@keyframes slide-down {
-  from { opacity: 0; transform: translate(-50%, -8px); }
-  to { opacity: 1; transform: translate(-50%, 0); }
+@keyframes pipeline-chip-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 
 .signal-graph .react-flow__controls button {

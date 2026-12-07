@@ -5,7 +5,7 @@ export type OpenRoleSession = {
   step: string;
 };
 
-const DEFAULT: OpenRoleSession = { jobId: null, step: "research" };
+const DEFAULT: OpenRoleSession = { jobId: null, step: "qualify" };
 
 export function loadSession(): OpenRoleSession {
   if (typeof window === "undefined") return DEFAULT;

@@ -1,6 +1,7 @@
 "use client";
 
-import type { Job, ResumeAnalysis } from "@/lib/types";
+import type { Job } from "@/lib/types";
+import { sortedResumeAnalyses } from "@/lib/resumeAnalyses";
 import { cn } from "@/lib/utils";
 
 function scoreColor(score: number) {
@@ -9,22 +10,8 @@ function scoreColor(score: number) {
   return "resume-score-low";
 }
 
-function sortedAnalyses(job: Job): { label: string; report: ResumeAnalysis }[] {
-  const map = job.resume_analyses ?? {};
-  const entries = Object.entries(map).map(([label, report]) => ({
-    label: report.resume_label ?? label,
-    report,
-  }));
-  entries.sort((a, b) => (b.report.match_score ?? 0) - (a.report.match_score ?? 0));
-  if (entries.length) return entries;
-  if (job.resume_report && job.resume_score != null) {
-    const report = job.resume_report as ResumeAnalysis;
-    const label =
-      job.resume_label ??
-      (typeof report.resume_label === "string" ? report.resume_label : "Resume");
-    return [{ label, report }];
-  }
-  return [];
+function sortedAnalyses(job: Job) {
+  return sortedResumeAnalyses(job).map(({ label, report }) => ({ label, report }));
 }
 
 type Props = {
@@ -63,8 +50,8 @@ export function ResumeScoreBadge({ job, compact = false, className }: Props) {
   return (
     <div className={cn("flex flex-wrap items-center gap-1.5", className)}>
       {scout != null && (
-        <span className="resume-score-scout inline-flex rounded-full px-2 py-0.5 text-[10px] font-bold" title="Scout relevance score">
-          Scout {scout}
+        <span className="resume-score-scout inline-flex rounded-full px-2 py-0.5 text-[10px] font-bold" title="Scout relevance /100">
+          Scout {scout}/100
         </span>
       )}
       {analyses.map(({ label, report }) => {
@@ -74,10 +61,10 @@ export function ResumeScoreBadge({ job, compact = false, className }: Props) {
           <span
             key={label}
             className={cn("resume-score-pill inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold", scoreColor(score))}
-            title={typeof report.summary === "string" ? report.summary : undefined}
+            title={typeof report.summary === "string" ? report.summary : "Resume match /100"}
           >
             <span className="max-w-[8rem] truncate opacity-80">{label}</span>
-            <span>{score}</span>
+            <span>{score}/100</span>
           </span>
         );
       })}
@@ -88,7 +75,7 @@ export function ResumeScoreBadge({ job, compact = false, className }: Props) {
 export function ResumeAnalysisList({ job }: { job: Job }) {
   const analyses = sortedAnalyses(job);
   if (!analyses.length) {
-    return <p className="text-sm text-muted">No resume analysis yet — run Apply prep in Mission Control.</p>;
+    return <p className="text-sm text-muted">No resume analysis yet — open Jobs → Resume analysis.</p>;
   }
 
   return (

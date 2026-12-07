@@ -12,8 +12,8 @@ type Props = {
 };
 
 function logoSources(domain: string): string[] {
+  // Clearbit logo CDN is dead/unreliable (often ~30s DNS hang) — skip it.
   return [
-    `https://logo.clearbit.com/${domain}`,
     `https://www.google.com/s2/favicons?domain=${domain}&sz=128`,
     `https://icons.duckduckgo.com/ip3/${domain}.ico`,
   ];
@@ -30,7 +30,7 @@ function LetterFallback({
   return (
     <div
       className={cn(
-        "flex shrink-0 items-center justify-center bg-gradient-to-br from-indigo-500 to-violet-600 font-bold text-white shadow-md",
+        "flex shrink-0 items-center justify-center bg-gradient-to-br from-sky-500 to-emerald-600 font-bold text-white shadow-md",
         radius,
         className,
       )}
@@ -60,6 +60,8 @@ function CompanyLogoImage({ domain, company, size = 56, className, circular = fa
       height={size}
       className={cn(radius, "shrink-0 bg-white object-contain p-1 shadow-sm ring-1 ring-slate-100", className)}
       style={{ width: size, height: size }}
+      loading="lazy"
+      decoding="async"
       onError={() => setSrcIndex((i) => i + 1)}
     />
   );
