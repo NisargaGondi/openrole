@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import re
 import sys
 from pathlib import Path
 
@@ -22,10 +21,10 @@ KEYS = (
 )
 
 _RECOMMENDED = {
-    "FIREWORKS_MODEL_INGESTION": "accounts/fireworks/models/glm-5p2",
-    "FIREWORKS_MODEL_RESEARCH": "accounts/fireworks/models/kimi-k2p6",
-    "FIREWORKS_MODEL_WRITING": "accounts/fireworks/models/deepseek-v4-pro",
-    "FIREWORKS_MODEL_DEFAULT": "accounts/fireworks/models/deepseek-v4-pro",
+    "FIREWORKS_MODEL_INGESTION": "accounts/fireworks/models/glm-5p3",
+    "FIREWORKS_MODEL_RESEARCH": "accounts/fireworks/models/kimi-k3",
+    "FIREWORKS_MODEL_WRITING": "accounts/fireworks/models/kimi-k3",
+    "FIREWORKS_MODEL_DEFAULT": "accounts/fireworks/models/deepseek-v4p1-flash",
 }
 
 
@@ -56,13 +55,6 @@ def main() -> int:
     existing = _parse_env(OPENROLE_ENV) if OPENROLE_ENV.is_file() else {}
     to_add: list[str] = []
 
-    mapping = {
-        "FIREWORKS_API_KEY": "FIREWORKS_API_KEY",
-        "FIREWORKS_BASE_URL": "FIREWORKS_BASE_URL",
-        "FIREWORKS_MODEL_DEFAULT": "FIREWORKS_MODEL",
-        "FIREWORKS_MODEL_INGESTION": "FIREWORKS_MODEL",
-        "FIREWORKS_MODEL_WRITING": "FIREWORKS_MODEL",
-    }
     # Normalize SED FIREWORKS_MODEL → our ingestion/default if dedicated keys absent
     if sed.get("FIREWORKS_MODEL") and "FIREWORKS_MODEL_INGESTION" not in sed:
         sed.setdefault("FIREWORKS_MODEL_INGESTION", sed["FIREWORKS_MODEL"])

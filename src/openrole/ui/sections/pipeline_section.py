@@ -65,15 +65,22 @@ def render_pipeline_section(job_id: str, *, key_prefix: str = "wf") -> None:
 
     if st.button("Run pipeline", type="primary", key=f"{key_prefix}_run_pipe"):
         questions = [ln.strip() for ln in questions_text.splitlines() if ln.strip()]
-        opts = PipelineOptions(
+        opts = PipelineOptions.from_sse_flags(
             run_people=run_people,
             run_research=run_research,
             run_outreach=run_outreach,
             run_resume=run_resume,
-            run_application=run_application and bool(questions),
-            application_questions=questions,
             resume_label=resume_label.strip() or None,
+            auto_approve=False,
+            include_qualify=False,
         )
+        if run_application and questions:
+            opts = opts.model_copy(
+                update={
+                    "run_application": True,
+                    "application_questions": questions,
+                }
+            )
         logs: list[str] = [stamp("Pipeline started")]
         log_activity("Pipeline started", level="info")
         log_area = st.empty()

@@ -23,7 +23,6 @@ def _step_index(step_id: str) -> int:
 def render_workbench_stepper(*, job_id: str, active_step: str) -> str:
     """Render clickable stepper; returns selected step id."""
     key = f"workbench_step_{job_id[:8]}"
-    active_idx = _step_index(active_step)
 
     st.markdown('<div class="or-stepper-wrap">', unsafe_allow_html=True)
     cols = st.columns(len(WORKBENCH_STEPS))
@@ -31,7 +30,6 @@ def render_workbench_stepper(*, job_id: str, active_step: str) -> str:
 
     for col, (step_id, label, hint) in zip(cols, WORKBENCH_STEPS, strict=True):
         idx = _step_index(step_id)
-        state = "done" if idx < active_idx else ("active" if idx == active_idx else "")
         with col:
             if st.button(
                 f"{idx + 1}. {label}",

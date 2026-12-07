@@ -10,7 +10,7 @@ from openrole.config import get_settings
 from openrole.scheduler.scout_log import last_scout_run, load_scout_runs
 from openrole.scrapers.handshake_client import handshake_ready
 from openrole.sync.notion import notion_configured
-from openrole.tools.scout_context import list_scout_resume_options, scout_context_preview
+from openrole.tools.scout_context import scout_context_preview
 from openrole.ui.activity import append_log_line, log_activity
 from openrole.ui.components.activity_log import render_activity_log_panel
 from openrole.ui.components.integrations_bar import render_integrations_bar
@@ -22,10 +22,6 @@ render_page_header("scout")
 render_integrations_bar(compact=True)
 
 settings = get_settings()
-resume_options = list_scout_resume_options()
-if not resume_options:
-    st.warning("Add resumes via `CANDIDATE_RESUME_PATHS` in `.env`.")
-    st.stop()
 
 main_col, log_col = st.columns([2.5, 1])
 running = st.session_state.get("scout_running", False)
@@ -34,20 +30,16 @@ with main_col:
     render_scout_signal_graph(running=running)
 
     st.markdown('<div class="or-sig-panel">', unsafe_allow_html=True)
-    labels = [o["label"] for o in resume_options]
-    default_idx = next((i for i, o in enumerate(resume_options) if o.get("is_default")), 0)
-    selected_resume = st.selectbox("Resume signal source", options=labels, index=default_idx)
-
-    preview = scout_context_preview(resume_label=selected_resume, fetch_links=True)
+    preview = scout_context_preview(resume_label=None, fetch_links=False)
     derived_terms = preview["search_terms"]
     if preview.get("focus_summary"):
         st.caption(preview["focus_summary"])
     sources = preview.get("profile_sources") or []
     if sources:
         st.caption(f"Signal from: {', '.join(sources)}")
+    st.caption("Edit `config/scout_roles.yml` for the default role set.")
 
-    if st.session_state.get("_scout_terms_resume") != selected_resume:
-        st.session_state["_scout_terms_resume"] = selected_resume
+    if "scout_terms_input" not in st.session_state:
         st.session_state["scout_terms_input"] = ", ".join(derived_terms)
 
     c1, c2 = st.columns(2)
@@ -56,7 +48,8 @@ with main_col:
         location = st.text_input("Location", value=settings.scout_search_location)
         min_score = st.slider("Min match score", 0, 100, settings.scout_min_relevance_score)
     with c2:
-        results = st.number_input("Results / term", 5, 50, settings.scout_results_per_term)
+        results = st.number_input("Target new roles", 5, 50, settings.scout_results_per_term)
+        st.caption("Discovery auto-scales (~3× this target) before LLM enrich.")
         include_handshake = st.checkbox("Handshake", value=handshake_ready())
         require_opt = st.checkbox("Require OPT mention", value=settings.scout_require_opt_mention)
         run_resume = st.checkbox(f"Resume analysis ≥ {settings.scout_resume_analysis_threshold}", value=False)
@@ -86,7 +79,7 @@ with main_col:
             importlib.reload(job_scout_module)
             with st.status("Broadcasting scout signal…", expanded=True) as status:
                 report = job_scout_module.run_job_scout(
-                    resume_label=selected_resume,
+                    resume_label=None,
                     search_terms=terms,
                     location=location,
                     sites=("indeed", "linkedin"),

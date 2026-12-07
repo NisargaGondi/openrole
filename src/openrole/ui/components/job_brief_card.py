@@ -18,7 +18,7 @@ def render_job_brief_card(job: Job) -> None:
     opt = scout.get("opt_status") or scout.get("accepts_opt")
     opt_badge = ""
     if opt:
-        opt_badge = f'<span class="or-sig-opt">OPT</span>'
+        opt_badge = '<span class="or-sig-opt">OPT</span>'
     st.markdown(
         f'<div class="or-sig-brief">'
         f'<div class="or-sig-brief-top">'

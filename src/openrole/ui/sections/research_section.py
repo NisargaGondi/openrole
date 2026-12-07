@@ -5,7 +5,7 @@ from __future__ import annotations
 import streamlit as st
 
 from openrole.agents.person_research import PersonResearchError, research_contact_for_job
-from openrole.db.models import Contact, Job
+from openrole.db.models import Job
 from openrole.db.repository import list_contacts_for_job
 from openrole.db.session import get_session_factory
 from openrole.graph.pipeline_runner import stream_pipeline_updates
@@ -51,7 +51,7 @@ def render_research_section(job_id: str) -> None:
         st.rerun()
 
     if st.button("Run research + outreach", key="wb_pipe_research"):
-        opts = PipelineOptions(
+        opts = PipelineOptions.from_sse_flags(
             run_people=False,
             run_research=True,
             run_outreach=True,

@@ -42,22 +42,24 @@ def _render_header() -> None:
 
 def _format_email_cell(contact: Contact) -> str:
     meta = contact.metadata_json or {}
-    email = contact.email or "—"
-    if meta.get("email_ai_generated") and contact.email:
+    parts: list[str] = []
+    ai = meta.get("email_ai_guess") or (contact.email if meta.get("email_ai_generated") else None)
+    cs = meta.get("careershift_email")
+    if ai:
         conf = meta.get("email_guess_confidence")
-        title = f"AI-guessed ({conf}%)" if conf else "AI-guessed"
-        return (
-            f'{email} '
-            f'<span title="{title}" style="font-size:0.7em;padding:1px 5px;'
-            f'border-radius:4px;background:#e8f0fe;color:#1a56db;margin-left:4px;">AI</span>'
+        label = f"AI ({conf}%)" if conf else "AI"
+        parts.append(
+            f'{ai} <span title="AI-guessed" style="font-size:0.7em;padding:1px 5px;'
+            f'border-radius:4px;background:#e8f0fe;color:#1a56db;margin-left:4px;">{label}</span>'
         )
-    if meta.get("careershift_email_fetched_at") and contact.email:
-        return (
-            f'{email} '
-            f'<span title="Fetched from CareerShift" style="font-size:0.7em;padding:1px 5px;'
+    if cs:
+        parts.append(
+            f'{cs} <span title="CareerShift" style="font-size:0.7em;padding:1px 5px;'
             f'border-radius:4px;background:#e6f4ea;color:#137333;margin-left:4px;">CS</span>'
         )
-    return email
+    if parts:
+        return "<br/>".join(parts)
+    return contact.email or "—"
 
 
 def _render_row(contact: Contact, *, company_name: str | None) -> None:

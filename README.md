@@ -1,32 +1,43 @@
 # OpenRole
 
-Job search mission control: discover roles, map companies, find people, draft outreach — with human review at every send step.
+Job search mission control: discover roles, qualify fit, find people, draft outreach and applications — with **human review at every send step**. Nothing auto-submits.
 
 **Repo:** https://github.com/NisargaGondi/openrole
 
 ---
 
-## What's new
-
-OpenRole now ships a **Next.js Signal UI** (`web/`) backed by a **FastAPI API** (`src/openrole/api/`). The Streamlit app remains for legacy workflows.
+## Product map (Signal UI)
 
 | Page | Purpose |
 |------|---------|
-| **Home / Signals** | Mission control — job header, pipeline rail, network graph, step workspace |
-| **Scout** | Multi-source job discovery (Indeed, Handshake, ATS boards, Tavily) |
-| **Network** | Company-centric view of contacts, research, and outreach drafts |
-| **Library** | Saved jobs and ingestion |
-| **Settings** | API key status and profile configuration |
+| **Signal** | Mission control — pick a role, see pipeline + network graph, one clear **Next** |
+| **Scout** | Discover roles (Indeed, LinkedIn, Handshake, ATS, Tavily) or paste one posting |
+| **Jobs** | Workbench — list, status, qualify / people / resume / apply assist |
+| **Analytics** | Funnel counts + where to focus |
+| **Settings** | Models, daemons, live-update prefs |
 
-![Mission control — home](docs/images/home.png)
+**How to think about it:** Signal = decide. Jobs = do. Scout = fill the pipeline.
 
-![Scout](docs/images/scout.png)
-
-![Network](docs/images/network.png)
+Legacy `/network` and `/library` routes redirect into Jobs.
 
 ---
 
-## Quick start
+## How a pipeline runs (Dec 2026)
+
+```
+qualify (liveness → evaluate) ──► fan out, all three at once ──► join ──► (application answers)
+                                  ├─ people → validate → research → outreach drafts
+                                  ├─ resume scoring (all variants in parallel) → tailored CV
+                                  └─ interview prep
+```
+
+- **Speed:** a full run (10 contacts, 20 drafts, resume, interview prep) takes about 2.5 minutes, down from 15–40. Every model call sets a reasoning effort (`LLM_REASONING_*`), timeout and retries. Research, people search, employment checks and drafting fan out per contact. The vault no longer runs a 15 s search inside every prompt. Repeated web searches and the candidate profile are cached. `GET /api/perf` shows per-model latency.
+- **Voice:** every human-facing text (emails, LinkedIn notes, follow-ups, application answers) shares one spec in `src/openrole/agents/voice.py`. Each draft is checked for template and AI tells, unsourced claims about the recipient, length, and sentences repeated across colleagues at the same company, then rewritten once if it fails. Drafts that still fail show **Check before sending**.
+- **Autopilot:** the **Autopilot** bar on Signal (or `POST /api/autopilot/run`, or `AUTOPILOT_AFTER_SCOUT=true` for the scheduled scout) prepares the best unprepared roles end to end. Roles below `AUTOPILOT_MIN_SCORE` stop right after evaluation. At most `PIPELINE_MAX_CONCURRENT` run at once. **Nothing is ever sent or submitted**; everything lands as drafts for you.
+
+---
+
+## Quick start (single machine)
 
 **Requirements:** Python 3.11+, Node 20+, git.
 
@@ -36,11 +47,13 @@ cd openrole
 
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -e ".[dev]"
+# api = FastAPI/uvicorn · dev = pytest · careershift = headed browser fill (optional)
+pip install -e ".[api,dev]"
 
-cp .env.example .env          # edit locally — never commit .env
+cp .env.example .env
+# Friend clone: set OPENAI_API_KEY (OpenRouter) — LLM_PROVIDER already defaults to openrouter
 openrole-migrate
-pytest                        # 223 tests
+pytest
 
 # Terminal 1 — API
 bash scripts/run_api.sh
@@ -50,25 +63,72 @@ cd web && npm install && cp .env.local.example .env.local
 bash ../scripts/run_web.sh
 ```
 
-Open **http://localhost:3000**. API runs at **http://127.0.0.1:8000**.
+Open **http://localhost:3000**. API: **http://127.0.0.1:8000**.
 
-Optional: `bash scripts/run_streamlit.sh` for the legacy Streamlit UI on port 8501.
+### First 10 minutes
+
+1. **Scout → Manual** — paste one Greenhouse/Lever URL or JD text (most reliable day one)
+2. Land in **Jobs** → hit **Next** (Qualify)
+3. Continue People → Resume → Apply assist
+4. Apply assist fills fields only — **you** click Submit in the browser
+
+**Scout Automate** uses `config/scout_roles.yml` (search terms + title allow/deny) — not resume buzzwords. Edit that file, then run Automate. Listing/aggregate URLs and empty JDs are hard-rejected after fetch.
+
+**career-ops pull** (sibling repo next to OpenRole):
+
+```bash
+cd "../career-ops"   # or your CAREER_OPS_ROOT
+# Align portals.yml title_filter with config/scout_roles.yml
+npm run scan         # writes data/pipeline.md + scan-history.tsv
+# optional: npm run scan:full
+```
+
+Then in OpenRole **Scout → Import all career-ops** (fetches job descriptions + applies the same quality gates).
+
+**Scout Automate** (Indeed/LinkedIn/etc.) needs JobSpy:
+
+```bash
+pip install -e ".[jobspy]"
+# or: bash scripts/install_jobspy.sh
+```
+
+**Live Greenhouse fill** (optional):
+
+```bash
+pip install -e ".[careershift]"
+python -m patchright install chromium
+```
+
+Handshake / CareerShift daemons enrich people discovery (Settings). Not required for qualify + resume + form scrape.
+
+Optional legacy UI: `bash scripts/run_streamlit.sh` (port 8501).
+
+---
+
+## Scores (read once)
+
+| Score | Scale | Meaning |
+|-------|-------|---------|
+| Scout | ~0–100 | Relevance when discovering |
+| Resume match | ~0–100 | Tailored CV vs JD |
+| Qualify | **/5** | Fit / evaluation (career-ops style) |
+
+Different scales on purpose — labels always say which.
 
 ---
 
 ## LLM providers
 
-Set `LLM_PROVIDER=auto|vertex|openrouter|openai` in `.env`.
+Set `LLM_PROVIDER=auto|openrouter|fireworks|openai|vertex` in `.env`.
 
 | Provider | Keys | Notes |
 |----------|------|-------|
-| **OpenRouter** | `OPENAI_API_KEY=sk-or-...` + `OPENAI_API_BASE=https://openrouter.ai/api/v1` | Recommended for local dev — free/cheap models |
+| **OpenRouter** (default for friend clone) | `OPENAI_API_KEY` + `OPENAI_API_BASE=https://openrouter.ai/api/v1` | Free/cheap models |
+| **Fireworks** | `FIREWORKS_API_KEY` | Set `LLM_PROVIDER=fireworks` |
 | **Vertex** | `GCP_PROJECT_ID` + ADC or service account | Gemini via Google Cloud |
 | **OpenAI** | `OPENAI_API_KEY` | Direct OpenAI API |
 
-With `auto`, OpenRole picks the first configured provider (OpenRouter/OpenAI, then Vertex).
-
-Per-task model overrides: `OPENAI_MODEL_INGESTION`, `OPENAI_MODEL_DEFAULT`, `OPENAI_MODEL_WRITING`.
+With `auto`, OpenRole picks the first configured provider.
 
 ---
 
@@ -78,92 +138,20 @@ These are **gitignored** and must stay local:
 
 | Path | Contains |
 |------|----------|
-| `.env` | All API keys, resume paths, DB URL |
-| `web/.env.local` | `NEXT_PUBLIC_API_URL` |
-| `gen-lang-client-*.json` / `*-service-account*.json` | GCP credentials |
-| `data/` | SQLite DB, scout logs, checkpoints |
-| `.openrole/` / `.handshake-mcp/` | Browser login sessions (CareerShift, Handshake) |
+| `.env` | API keys, tokens |
+| `data/` | SQLite + documents |
+| `web/.env.local` | Frontend API URL |
 
-Only commit `.env.example` and `web/.env.local.example` with placeholders.
-
-Before pushing, run:
-
-```bash
-python scripts/check_env.py    # validates config without printing secrets
-git status                     # confirm .env is not staged
-```
-
-If a key was ever committed, rotate it immediately.
+This build is **single-tenant / local-first**. One machine, one job-search brain. Do not expose the API to the public internet without auth.
 
 ---
 
-## What it does
+## Launch checklist (personal / friend clone)
 
-1. **Parse roles** — URL or pasted JD → structured job + company domain
-2. **Find people** — Tavily + Apollo + CareerShift; ranked by relevance
-3. **Research contacts** — briefs with talking points
-4. **Draft outreach** — email + LinkedIn (review only, never auto-send)
-5. **Scout** — scheduled multi-board discovery filtered by resume + OPT/sponsorship
-6. **Sync** — optional Notion / Google Sheets export
+- [ ] `pip install -e ".[api,dev]"` + API and web both running
+- [ ] OpenRouter (or other) key in `.env`
+- [ ] Manual ingest one role → appears in Jobs
+- [ ] Qualify → Next advances
+- [ ] Apply assist: scrape → draft → fill fields → you submit
 
----
-
-## Scout (CLI)
-
-```bash
-python scripts/run_scout.py
-python scripts/run_scheduled_scout.py --resume-label 'resume_ML.pdf'
-```
-
-Company targets: `data/scout_targets.yaml` → `python scripts/seed_companies.py`.
-
-Env knobs: `SCOUT_REFETCH_PARALLEL_WORKERS`, `SCOUT_LLM_PARALLEL_WORKERS`, `OPENROLE_HANDSHAKE_HEADLESS=false` (visible browser for Handshake login).
-
----
-
-## Project layout
-
-```
-openrole/
-├── web/                    # Next.js Signal UI
-├── src/openrole/
-│   ├── api/                # FastAPI routes
-│   ├── agents/             # ingestion, scout, people, outreach
-│   ├── graph/              # LangGraph pipeline
-│   ├── scrapers/           # ATS, Handshake, CareerShift, Indeed
-│   └── db/                 # SQLAlchemy + SQLite (default)
-├── scripts/                # run_api.sh, run_web.sh, scout, daemons
-├── tests/                  # pytest (223)
-├── docs/images/            # UI screenshots
-└── .env.example            # template only
-```
-
----
-
-## Optional integrations
-
-```bash
-bash scripts/install_jobspy.sh
-bash scripts/install_handshake.sh && python scripts/handshake_login.py
-bash scripts/install_careershift.sh && python scripts/careershift_login.py
-```
-
-| Key | Purpose |
-|-----|---------|
-| `TAVILY_API_KEY` | People discovery + ATS/careers search |
-| `APOLLO_API_KEY` + `APOLLO_ENABLED=true` | People search (credit-based) |
-| `NOTION_*` / `GOOGLE_SHEETS_*` | Job sync |
-
----
-
-## Ethics
-
-- Outreach is **draft-only** — nothing sends without you.
-- Verify contacts before reaching out.
-- Respect platform ToS; no credentials in git.
-
----
-
-## License
-
-TBD — likely MIT for code. Personal resumes, drafts, and contact data stay local.
+If those five pass, you're **good to go for launch**.

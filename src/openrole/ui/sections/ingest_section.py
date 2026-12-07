@@ -5,7 +5,6 @@ from __future__ import annotations
 import streamlit as st
 
 from openrole.agents.job_ingestion import JobIngestionError, ingest_job
-from openrole.graph.main_graph import run_pipeline
 from openrole.tools import jobspy_client
 from openrole.ui.activity import log_activity
 from openrole.ui.navigation import go_to_home

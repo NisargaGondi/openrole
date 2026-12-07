@@ -124,7 +124,7 @@ NOTION_PROP_STATUS={settings.notion_prop_status}
 
 st.divider()
 st.subheader("Job Scout")
-from openrole.scheduler.scout_log import last_scout_run, load_scout_runs
+from openrole.scheduler.scout_log import last_scout_run
 
 _last = last_scout_run()
 if _last:

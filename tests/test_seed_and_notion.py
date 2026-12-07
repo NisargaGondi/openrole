@@ -10,12 +10,31 @@ from openrole.sync.notion import _page_properties
 def test_load_scout_targets_yaml():
     path = Path(__file__).resolve().parents[1] / "data" / "scout_targets.yaml"
     companies = load_company_targets(path)
-    assert len(companies) >= 25
-    assert companies[0].get("name")
-    assert companies[0].get("greenhouse_token") or companies[0].get("ashby_org")
+    assert len(companies) >= 100
+    names = [c["name"] for c in companies]
+    domains = [str(c["domain"]).lower() for c in companies]
+    assert len(names) == len(set(names))
+    assert len(domains) == len(set(domains))
+    groups: dict[str, int] = {}
+    for company in companies:
+        groups[company["group"]] = groups.get(company["group"], 0) + 1
+        assert company["tier"] in {"startup", "fortune", "extra"}
+        assert company.get("domain")
+    assert groups["forbes_30u30"] == 30
+    assert groups["startup"] == 20
+    assert groups["fortune"] >= 35  # Curated rotation intentionally leaves some slots open.
+    assert groups["extra"] == 30
+    priorities = [int(c["priority"]) for c in companies]
+    assert priorities == sorted(priorities)
+    assert any(c.get("greenhouse_token") or c.get("ashby_org") for c in companies)
 
 
 def test_seed_companies_from_file(tmp_path):
+    # Runs against the per-test SQLite file from conftest (it used to write
+    # "TestCo" into the developer's real job tracker).
+    from openrole.db.session import init_db
+
+    init_db()
     yaml_path = tmp_path / "targets.yaml"
     yaml_path.write_text(
         "companies:\n"

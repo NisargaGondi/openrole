@@ -6,7 +6,6 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from pathlib import Path
 
 from openrole.db.seed_companies import seed_companies_from_file
 
@@ -19,10 +18,15 @@ def main() -> int:
         default="data/scout_targets.yaml",
         help="YAML/JSON file with company targets",
     )
+    parser.add_argument(
+        "--sync",
+        action="store_true",
+        help="Remove scout metadata from companies not listed in the file",
+    )
     args = parser.parse_args()
 
     try:
-        result = seed_companies_from_file(args.file)
+        result = seed_companies_from_file(args.file, sync=args.sync)
     except (FileNotFoundError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
         return 1

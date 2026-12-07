@@ -25,8 +25,27 @@ def load_company_targets(path: Path) -> list[dict[str, Any]]:
     return list(raw.get("companies") or [])
 
 
-def seed_companies_from_file(path: Path | str) -> dict[str, Any]:
-    """Upsert companies from a scout targets file. Returns summary dict."""
+_SCOUT_KEYS = (
+    "tier",
+    "priority",
+    "group",
+    "greenhouse_token",
+    "greenhouse_board",
+    "lever_slug",
+    "lever_client",
+    "ashby_org",
+    "ashby_board",
+    "careers_url",
+)
+
+
+def seed_companies_from_file(path: Path | str, *, sync: bool = False) -> dict[str, Any]:
+    """Upsert companies from a scout targets file. Returns summary dict.
+
+    ``sync=True`` drops scout-target metadata from companies that are not in the file
+    so an old ambitious/moderate/safe list does not keep rotating beside the new one.
+    Company rows and their jobs stay.
+    """
     target = Path(path)
     if not target.is_file():
         raise FileNotFoundError(f"Targets file not found: {target}")
@@ -68,9 +87,33 @@ def seed_companies_from_file(path: Path | str) -> dict[str, Any]:
             if _has_scout_metadata(meta):
                 scout_metadata += 1
 
+        retired = 0
+        if sync:
+            keep_domains = {
+                str(item.get("domain") or "").strip().lower()
+                for item in companies
+                if item.get("domain")
+            }
+            keep_names = {
+                str(item.get("name") or "").strip().lower() for item in companies if item.get("name")
+            }
+            for company in session.scalars(select(Company)).all():
+                domain = (company.domain or "").strip().lower()
+                name = (company.name or "").strip().lower()
+                if domain in keep_domains or name in keep_names:
+                    continue
+                meta_now = dict(company.metadata_json or {})
+                if not any(meta_now.get(key) for key in _SCOUT_KEYS):
+                    continue
+                for key in _SCOUT_KEYS:
+                    meta_now.pop(key, None)
+                company.metadata_json = meta_now
+                retired += 1
+
     return {
         "upserted": upserted,
         "with_scout_metadata": scout_metadata,
+        "retired_from_scout": retired,
         "file": str(target),
     }
 

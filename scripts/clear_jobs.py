@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Delete all jobs from the local database (fresh testing reset)."""
+"""Delete all jobs from the local database (fresh testing reset).
+
+Also clears outreach, applications, and contacts so pipelines start clean.
+"""
 
 from __future__ import annotations
 

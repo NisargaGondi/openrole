@@ -16,6 +16,7 @@ dependencies = [
     "alembic>=1.13",
     "httpx>=0.27",
     "pypdf>=4.0",
+    "pyyaml>=6.0",
     "langgraph>=0.2",
     "langchain-core>=0.3",
     "langchain-google-genai>=4.0",
@@ -42,6 +43,9 @@ dev = [
     "pytest>=8.0",
     "ruff>=0.4",
 ]
+embeddings = [
+    "fastembed>=0.4",
+]
 api = [
     "fastapi>=0.115",
     "uvicorn[standard]>=0.32",
@@ -49,6 +53,10 @@ api = [
 
 [project.scripts]
 openrole-migrate = "openrole.db.migrate:main"
+openrole-vault-export = "openrole.vault.export:main"
+openrole-vault-import = "openrole.vault.import:main"
+openrole-vault-watch = "openrole.vault.watch:run_watcher"
+openrole-vault-lint = "openrole.vault.lint:main"
 
 [build-system]
 requires = ["hatchling"]
