@@ -312,6 +312,8 @@ def test_discover_prefers_us_manager(
 def test_discover_without_domain_and_no_tavily_fails(monkeypatch):
     monkeypatch.setenv("DATABASE_URL", "sqlite:///:memory:")
     monkeypatch.setenv("APOLLO_API_KEY", "test-key")
+    # Tavily "configured" but returning nothing (previously relied on the real .env key).
+    monkeypatch.setenv("TAVILY_API_KEY", "test-key")
     job_id = _seed_job(domain="")
     with patch("openrole.agents.people_discovery.resolve_company_domain", return_value=None):
         with patch("openrole.agents.people_discovery.discover_people_via_tavily", return_value=([], [])):
@@ -327,6 +329,7 @@ def test_compute_discovery_source():
         DISCOVERY_SOURCE_TAVILY,
         compute_discovery_source,
         discovery_source_label,
+        is_cmuniverse_only_contact,
     )
 
     assert compute_discovery_source({"apollo_search": True}) == DISCOVERY_SOURCE_APOLLO
@@ -341,6 +344,9 @@ def test_compute_discovery_source():
         "Tavily · Apollo"
     )
     assert discovery_source_label({"careershift_search": True}) == "CareerShift"
+    assert is_cmuniverse_only_contact({"cmuniverse_search": True})
+    assert not is_cmuniverse_only_contact({"cmuniverse_search": True, "tavily_search": True})
+    assert discovery_source_label({"cmuniverse_search": True}) == "Unknown"
 
 
 def test_rank_contacts_merges_same_email_across_sources():
@@ -414,7 +420,7 @@ def test_normalize_linkedin():
     assert _normalize_linkedin("https://www.linkedin.com/in/pat-lee/") == "pat-lee"
 
 
-def test_llm_scores_all_contacts_in_one_call():
+def test_llm_scores_all_contacts_in_parallel_chunks():
     from unittest.mock import MagicMock
 
     from openrole.agents.contact_relevance import score_contacts_with_llm
@@ -448,7 +454,36 @@ def test_llm_scores_all_contacts_in_one_call():
             )
 
     assert len(result) == 30
-    gcm.return_value.invoke.assert_called_once()
-    human = gcm.return_value.invoke.call_args[0][0][1].content
-    assert "30 total" in human
-    assert "Person 29" in human
+    # 30 contacts → 3 concurrent chunks of 10 (one 30-contact call took ~45 s live).
+    assert gcm.return_value.invoke.call_count == 3
+    humans = [call[0][0][1].content for call in gcm.return_value.invoke.call_args_list]
+    assert all("10 total" in h for h in humans)
+    assert any("Person 29" in h for h in humans) and any("Person 0" in h for h in humans)
+    assert all(c.metadata_json.get("llm_relevance") == 70 for c in result)
+
+
+def test_web_search_contacts_must_be_tied_to_the_company():
+    from openrole.agents.employment_verify import verify_contacts_still_employed
+    from openrole.agents.contact_quota import is_departed
+    from openrole.schemas.contact import ContactTier, DiscoveredContact
+
+    def person(name, evidence, **meta):
+        return DiscoveredContact(
+            full_name=name, title="Researcher", tier=ContactTier.TEAM_ENGINEER, relevance_score=80,
+            metadata_json={"tavily_search": True, "search_evidence": evidence, **meta},
+        )
+
+    amazon = person("Samir S", "Samir S - Evals | MTS @ Amazon, AGI")
+    keyword = person("Maya D.", "Maya D. - AI Cognition Researcher")
+    recruiter = person("Olena T", "Olena T - Cognition | Headline: VP Talent Acquisition")
+    directory = DiscoveredContact(
+        full_name="Pat Q", title="Engineer", tier=ContactTier.TEAM_ENGINEER, relevance_score=70,
+        metadata_json={"careershift_search": True},
+    )
+    out, warnings = verify_contacts_still_employed(
+        [amazon, keyword, recruiter, directory], company_name="Cognition", search_fn=lambda *a, **k: []
+    )
+    status = {c.full_name: c.metadata_json["employment_status"] for c in out}
+    assert status == {"Samir S": "departed", "Maya D.": "unverified", "Olena T": "current", "Pat Q": "unknown"}
+    assert [c.full_name for c in out if not is_departed(c)] == ["Olena T", "Pat Q"]
+    assert any("not confirmed at Cognition" in w for w in warnings)

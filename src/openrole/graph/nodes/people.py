@@ -55,27 +55,31 @@ def discover_candidates_node(state: OpenRoleState) -> dict:
         opts = PipelineOptions.from_state(state.get("pipeline_options"))
         settings = get_settings()
         include_cs = opts.include_careershift or settings.careershift_people_pipeline
-        source_label = "Tavily + CareerShift" if include_cs and not settings.apollo_enabled else (
-            "Tavily + CareerShift + Apollo" if include_cs and settings.apollo_enabled
-            else "Tavily + Apollo" if settings.apollo_enabled
-            else "Tavily"
-        )
-        progress_lines: list[str] = [stamp(f"Discovering people ({source_label})")]
-        from openrole.scrapers.daemon_manager import managed_daemons
-
-        daemon_names: list[str] = []
+        sources = ["Tavily"]
         if include_cs:
-            daemon_names.append("careershift")
-        with managed_daemons(*daemon_names):
-            candidates, domain, company_name, source_warnings = rank_people_candidates(
-                job_id,
-                search_context=ctx,
-                location_target=loc,
-                include_careershift=include_cs,
-                on_progress=progress_lines.append,
-            )
-        progress_lines.append(stamp(f"Discovery complete — {len(candidates)} ranked candidate(s)"))
+            sources.append("CareerShift")
+        if settings.apollo_enabled:
+            sources.append("Apollo")
+        source_label = " + ".join(sources)
+        progress_lines: list[str] = []
+
+        def on_progress(message: str) -> None:
+            progress_lines.append(message)
+            act_log(message, job_id=job_id, step="people", icon="dot")
+
+        on_progress(stamp(f"Discovering people ({source_label})"))
+        candidates, domain, company_name, source_warnings = rank_people_candidates(
+            job_id,
+            search_context=ctx,
+            location_target=loc,
+            include_careershift=include_cs,
+            on_progress=on_progress,
+        )
+        on_progress(stamp(f"Discovery complete — {len(candidates)} ranked candidate(s)"))
+        if not candidates:
+            source_warnings.append("No verified matches from the configured people sources.")
         return {
+            "_live_progress": True,
             "contact_candidates": [c.model_dump(mode="json") for c in candidates],
             "company_domain": domain,
             "company": {"name": company_name},
@@ -149,10 +153,45 @@ def validate_contacts_node(state: OpenRoleState) -> dict:
     }
 
 
+def _warm_contacts_step(job_id: str) -> tuple[list[dict], list[str]]:
+    """Recruiters and CMU alumni for this company (best effort, never fails the run)."""
+    if not get_settings().warm_contacts_enabled:
+        return [], []
+    from openrole.agents.warm_contacts import add_warm_contacts
+
+    try:
+        result = add_warm_contacts(job_id)
+    except Exception as exc:  # noqa: BLE001 - discovery already saved; this is extra
+        return [], [f"Recruiter/alumni search failed: {type(exc).__name__}: {str(exc)[:160]}"]
+    if result.get("error"):
+        return [], [f"Recruiter/alumni search skipped: {result['error']}"]
+    lines = []
+    if result.get("added") or result.get("linked"):
+        names = ", ".join(f"{a['full_name']} ({a['why']})" for a in result["added"][:6])
+        lines.append(
+            stamp(
+                f"Warm paths: {len(result['added'])} new recruiter/alumni contact(s)"
+                + (f": {names}" if names else "")
+                + (f"; {len(result['linked'])} existing contact(s) linked" if result.get("linked") else "")
+            )
+        )
+        act_log(lines[-1], job_id=job_id, step="people", icon="dot")
+    return result.get("added") or [], lines
+
+
 def persist_contacts_node(state: OpenRoleState) -> dict:
     job_id = state.get("job_id")
     raw = state.get("contacts") or []
     if not job_id or not raw:
+        warm, warm_lines = _warm_contacts_step(job_id) if job_id else ([], [])
+        if warm:
+            return {
+                "contact_count": len(warm),
+                "contacts": warm,
+                "pipeline_stage": "contacts_persisted",
+                "stages_completed": ["persist_contacts"],
+                "progress_log": warm_lines,
+            }
         return {
             "contact_count": 0,
             "pipeline_stage": "persist_skipped",
@@ -171,9 +210,11 @@ def persist_contacts_node(state: OpenRoleState) -> dict:
             source_job_id=job_id,
         )
         session.commit()
+    warm, warm_lines = _warm_contacts_step(job_id)
 
     return {
-        "contact_count": len(saved),
+        "progress_log": [stamp(f"Saved {len(saved)} contact(s) to database"), *warm_lines],
+        "contact_count": len(saved) + len(warm),
         "contacts": [
             {
                 "id": c.id,
@@ -185,10 +226,10 @@ def persist_contacts_node(state: OpenRoleState) -> dict:
                 "priority_reason": c.priority_reason,
             }
             for c in saved
-        ],
+        ]
+        + warm,
         "pipeline_stage": "contacts_persisted",
         "stages_completed": ["persist_contacts"],
-        **progress_entry(f"Saved {len(saved)} contact(s) to database"),
     }
 
 
@@ -203,23 +244,51 @@ def prepare_outreach_node(state: OpenRoleState) -> dict:
         job = session.scalar(select(Job).where(Job.id == job_id).limit(1))
         if job is None or not job.company_id:
             return {"errors": ["Job not found for outreach prep"]}
-        contacts = dedupe_contacts_for_research(
-            list_contacts_for_job(
-                session,
-                company_id=job.company_id,
-                source_job_id=job_id,
-            )[: opts.research_limit * 2]
-        )[: opts.research_limit]
+        from openrole.db.models import Outreach, OutreachStatus
+
+        candidates = list_contacts_for_job(
+            session,
+            company_id=job.company_id,
+            source_job_id=job_id,
+        )
+        # Skip anyone already contacted (sent/replied) — re-drafting them produced
+        # second cold emails to the same person.
+        handled_statuses = [OutreachStatus.SENT, OutreachStatus.REPLIED]
+        if opts.preserve_saved_work:
+            handled_statuses.append(OutreachStatus.NO_RESPONSE)
+        contacted = set(
+            session.scalars(
+                select(Outreach.contact_id).where(
+                    Outreach.contact_id.in_([c.id for c in candidates] or [""]),
+                    Outreach.status.in_(handled_statuses),
+                )
+            )
+        )
+        skipped_contacted = sum(1 for c in candidates if c.id in contacted)
+        fresh = [c for c in candidates if c.id not in contacted]
+        # Lowest priority_rank first before the cut: warm contacts (recruiters,
+        # CMU alumni, rank 0) often have no email, and the display order puts
+        # people with an email first.
+        fresh.sort(key=lambda c: c.priority_rank if c.priority_rank is not None else 999)
+        contacts = dedupe_contacts_for_research(fresh[: opts.research_limit * 2])[: opts.research_limit]
 
     if not contacts:
+        reason = (
+            f"Everyone found for this job was already contacted ({skipped_contacted})."
+            if skipped_contacted
+            else "No contacts for this job. Run people discovery first."
+        )
         return {
             "contact_ids": [],
-            "errors": ["No contacts for this job — run people discovery first"],
+            "warnings" if skipped_contacted else "errors": [reason],
             "pipeline_stage": "outreach_prep_empty",
         }
 
-    return {
+    out = {
         "contact_ids": [c.id for c in contacts],
         "pipeline_stage": "outreach_prepared",
         "stages_completed": ["prepare_outreach"],
     }
+    if skipped_contacted:
+        out["progress_log"] = [stamp(f"Skipped {skipped_contacted} contact(s) already emailed or messaged")]
+    return out

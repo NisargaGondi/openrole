@@ -8,185 +8,164 @@ from typing import Any
 from openrole.db.models import Contact
 from openrole.schemas.contact import ContactTier
 
+from openrole.agents.voice import HONESTY_RULES, STUDENT_VOICE
+
+# Exact program name (career-ops cv.md and every resume). The old prompts
+# printed "M.S. AI + Information Security" in 81% of saved emails.
+PROGRAM_LINE = "MS Artificial Intelligence Engineering (Information Security), Carnegie Mellon"
+
 _JSON_FORMAT = (
-    'Return ONLY JSON: '
-    '{"email": {"subject": "...", "body": "..."}, '
+    'Return ONLY JSON: {"email": {"subject": "...", "body": "..."}, '
     '"linkedin": {"subject": null, "body": "..."}}. '
-    "No placeholders like [Your Name] or [insert X]. "
-    "Sign off with the candidate's first name from candidate_profile.name."
+    "Write the email body as normal prose with \\n line breaks. No placeholders such as [Name]."
 )
 
+# Kept under this name because other modules import it.
+_HUMAN_VOICE_RULES = STUDENT_VOICE + "\n" + HONESTY_RULES
+
 _COMMON_RULES = (
-    "Use candidate_profile.full_context (resume, GitHub, LinkedIn, website) for credentials — "
-    "do not invent experience. "
-    "Open with research.primary_hook or the strongest research.outreach_angle — not a generic intro. "
-    "Cite 1–2 concrete projects/tools from full_context that map to the job description. "
-    "Never use bracket placeholders; every sentence must be send-ready."
+    "CANDIDATE FACTS come only from candidate_profile.full_context. Choose the ONE project or "
+    "experience that best fits this person's team and the role's requirements. For software, data "
+    "or product roles that is often a software project rather than the security research. Describe "
+    "it in plain words with the candidate's real role in it (as worded in the context), and spell "
+    "out acronyms or leave them out.\n\n" + _HUMAN_VOICE_RULES
+)
+
+_EMAIL_FORMAT = (
+    "EMAIL FORMAT:\n"
+    "- First line: 'Hi {first name},'\n"
+    "- Two or three short paragraphs. The first sentence says why you are writing to this person.\n"
+    "- The ask comes last and is a real question ending with '?'. Only one ask.\n"
+    "- Sign off with these lines exactly (blank line before the signature line):\n"
+    "  Thanks,\n"
+    "  {candidate first name}\n"
+    "\n"
+    "  {candidate full name} | " + PROGRAM_LINE + " | {candidate linkedin url}\n"
+    "- No other footer, no phone number, no 'Best regards'."
 )
 
 _VISA_RULE = (
-    "If candidate_profile.visa_status is set, mention work authorization only when natural "
-    "(typically for recruiters or when asking about timeline) — one brief clause, not the focus."
+    "WORK AUTHORIZATION: say nothing about visas, OPT, CPT or sponsorship unless the contact is a "
+    "recruiter. For recruiters use candidate_profile.visa_status exactly as written, in one short "
+    "clause. Use candidate_profile.graduation exactly; never invent a date."
 )
 
-# Per-tier templates: structure, limits, subject patterns, tone, CTA, LinkedIn strategy.
+_STYLE_EXAMPLES = """\
+STYLE EXAMPLES. These are about a different, fictional candidate. Match the register and length only. Never copy their facts, projects or sentences.
+
+Subject: Perception new grad role
+Hi Dana,
+I'm applying to the perception new grad role on your team. I'm a master's student at CMU, and last semester I rewrote our lab's camera calibration code, which cut setup on the test rig from about an hour to ten minutes.
+What do you look for in new grads on the team beyond the interviews?
+Thanks,
+Alex
+
+Subject: Data platform engineer role
+Hi Priya,
+I just applied to the data platform engineer role. I'm finishing a master's at CMU and spent the summer writing Spark ingestion jobs for a research lab.
+Do you know who is hiring for this role? I'd like to send them a short note.
+Thanks,
+Alex
+"""
+
+# Per contact type: who they are, what we want from them, how to ask, limits.
+# "ask" is an intent plus sample phrasings. The model must word it itself;
+# copying one closer verbatim is what made 80% of emails end identically.
 _TIER_TEMPLATES: dict[ContactTier, dict[str, Any]] = {
     ContactTier.EXECUTIVE: {
         "label": "Executive / senior leader (VP, Head of, C-level)",
-        "email_words": "70-100",
-        "linkedin_chars": "200-280",
-        "subject_patterns": [
-            "{Company} — {Role title} (CMU '{grad_short})",
-            "Quick question on {Department or team} hiring",
+        "email_words": "40-70",
+        "max_words": 80,
+        "linkedin_chars": "under 200",
+        "subject_examples": ["Hiring manager for the {role} role", "{Role} role on your team"],
+        "goal": "Find out who owns hiring for this role. Do not ask a senior leader for a call.",
+        "ask": "Ask who the hiring manager or recruiter for the role is.",
+        "ask_examples": [
+            "Do you know who is hiring for this role?",
+            "Who would be the right person to send a short note about the role?",
         ],
-        "structure": (
-            "EMAIL structure (strict):\n"
-            "1) One-sentence hook from research (their public signal or team mission).\n"
-            "2) One sentence: who you are + single strongest credential aligned to the role.\n"
-            "3) State the exact role title you are pursuing.\n"
-            "4) Ask who owns hiring for that role/team — do NOT ask for a long call or deep technical deep-dive.\n"
-            "Keep total length 70–100 words. No bullet lists. No stack dumps."
-        ),
-        "tone": (
-            "Respectful and concise — write to a senior leader whose time is scarce. "
-            "Strategic, not peer-engineer jargon-heavy. No flattery or buzzwords."
-        ),
-        "cta": "Who on your team should I speak with about the {role} opening?",
-        "linkedin": (
-            "LINKEDIN: connection note only — hook + role interest + routing ask. "
-            "No resume dump. Target 200–280 characters."
-        ),
+        "tone": "Brief and respectful of their time. No technical deep dive.",
     },
     ContactTier.HIRING_MANAGER: {
         "label": "Hiring manager / engineering manager (team owner)",
-        "email_words": "120-150",
-        "linkedin_chars": "250-280",
-        "subject_patterns": [
-            "{Role title} — {specific tech or domain from JD}",
-            "{Company} {Role title} — {your relevant project area}",
+        "email_words": "60-100",
+        "max_words": 110,
+        "linkedin_chars": "under 200",
+        "subject_examples": ["{Role} role on your team", "Question about the {team} team"],
+        "goal": "Get a short conversation about the role and the team's work.",
+        "ask": "Ask whether they would be open to a short call (about 15 minutes) about the role.",
+        "ask_examples": [
+            "Would you be open to a 15 minute call about the role in the next couple of weeks?",
+            "Could I ask you a few questions about the team on a short call?",
         ],
-        "structure": (
-            "EMAIL structure (strict):\n"
-            "1) Hook from research showing you understand what their team builds.\n"
-            "2) Two sentences on concrete projects from full_context that map to the JD (stack, domain, scale).\n"
-            "3) One thoughtful question about team scope or technical challenge — not 'any openings?'.\n"
-            "4) Closing: graduation timing + interest in this specific role.\n"
-            "Target 120–150 words."
-        ),
-        "tone": (
-            "Peer-level technical — builder to builder. Show you read the JD and their research. "
-            "Avoid HR-speak and credential laundry lists."
-        ),
-        "cta": "Would you be open to a brief chat about whether your team is the right fit for this role?",
-        "linkedin": (
-            "LINKEDIN: lead with shared technical interest from research; one project hook; "
-            "low-pressure ask about the team. 250–280 chars."
-        ),
+        "tone": "Builder to builder. One concrete technical detail, no résumé summary.",
     },
     ContactTier.TEAM_ENGINEER: {
-        "label": "Team engineer (referral / peer path)",
-        "email_words": "100-130",
-        "linkedin_chars": "250-280",
-        "subject_patterns": [
-            "{Shared technical topic} @ {Company}",
-            "Quick note on {Role title} team",
+        "label": "Engineer on the team (peer)",
+        "email_words": "60-90",
+        "max_words": 100,
+        "linkedin_chars": "under 200",
+        "subject_examples": ["Question about the {team} team", "{Role} role question"],
+        "goal": "Learn what the team values, as a peer. Do not ask for a referral.",
+        "ask": "Ask one specific question about the team's work or what they look for in new engineers.",
+        "ask_examples": [
+            "What does your team look for in new grads beyond the coding rounds?",
+            "How much of the team's week goes to X versus Y?",
         ],
-        "structure": (
-            "EMAIL structure (strict):\n"
-            "1) Collegial opener tied to their work (research.public_signals or outreach_angle).\n"
-            "2) One relatable project or stack overlap from full_context.\n"
-            "3) Mention you are applying to / interested in {role title} on their team.\n"
-            "4) Low-pressure ask: perspective on the team or openness to a referral — not a hard sell.\n"
-            "Target 100–130 words. Slightly informal."
-        ),
-        "tone": (
-            "Engineer-to-engineer, collegial, slightly informal. "
-            "Skip management framing and corporate language."
-        ),
-        "cta": "Would you be open to sharing how the team is structured or pointing me to the right hiring contact?",
-        "linkedin": (
-            "LINKEDIN: casual peer tone; strongest technical hook first; optional referral ask. "
-            "250–280 chars."
-        ),
+        "tone": "Engineer to engineer, relaxed and direct.",
     },
     ContactTier.CMU_ALUMNI: {
-        "label": "CMU alumni (warm network path)",
-        "email_words": "100-140",
-        "linkedin_chars": "250-280",
-        "subject_patterns": [
-            "Fellow CMU alum — {Role title} @ {Company}",
-            "CMU → {Company} ({Role title})",
+        "label": "CMU alumni",
+        "email_words": "60-90",
+        "max_words": 100,
+        "linkedin_chars": "under 200",
+        "subject_examples": ["CMU student, {Role} role", "Question from a CMU student"],
+        "goal": "A short chat with someone who shares the CMU connection. No job or referral ask.",
+        "ask": "Ask for 10 to 15 minutes to hear what their team works on.",
+        "ask_examples": [
+            "Would you have 15 minutes in the next couple of weeks to tell me what your team works on?",
+            "Could I ask you a couple of questions about your team over a short call?",
         ],
-        "structure": (
-            "EMAIL structure (strict):\n"
-            "1) First or second sentence MUST mention CMU / Carnegie Mellon (shared connection).\n"
-            "2) Research hook tied to their role at the company.\n"
-            "3) Brief fit: one project + interest in {role title}.\n"
-            "4) Warm, low-pressure ask: advice, brief chat, or intro — not demanding.\n"
-            "Technical depth should match contact.title (more technical for engineers/leaders).\n"
-            "Target 100–140 words."
-        ),
-        "tone": "Warm, genuine, alumni-to-alumni. No forced flattery.",
-        "cta": "I'd really value any advice you have as a CMU alum at {Company} — or whether you'd be open to a quick chat.",
-        "linkedin": (
-            "LINKEDIN: CMU mention in first line; one hook; soft ask. 250–280 chars."
-        ),
+        "tone": "Warm and plain. Mention CMU early, once. No 'fellow Tartan'.",
     },
     ContactTier.ROLE_RECRUITER: {
-        "label": "Role / technical recruiter",
-        "email_words": "120-150",
-        "linkedin_chars": "250-280",
-        "subject_patterns": [
-            "{Role title} — {Your name} — CMU {graduation}",
-            "Application interest: {Role title} @ {Company}",
+        "label": "Recruiter for this role",
+        "email_words": "50-90",
+        "max_words": 100,
+        "linkedin_chars": "under 200",
+        "subject_examples": ["{Role} application", "Applied to the {Role} role"],
+        "goal": "Get the application in front of the hiring manager.",
+        "ask": "Ask whether they can pass your resume to the hiring manager, or who to send it to.",
+        "ask_examples": [
+            "Could you pass my resume to the hiring manager for this role?",
+            "Is there someone I should send my resume to for this one?",
         ],
-        "structure": (
-            "EMAIL structure (strict):\n"
-            "1) State exact role title and company in sentence one.\n"
-            "2) Three crisp bullets (use • or -) summarizing fit they can forward to the HM.\n"
-            "3) Graduation date and location/start if in profile.\n"
-            "4) Offer to share resume; ask to be routed to the right requisition.\n"
-            "Target 120–150 words. Scannable."
-        ),
-        "tone": "Professional, clear, forwardable. Moderate technical detail — not a deep dive.",
-        "cta": "Could you help route my profile to the hiring manager for this requisition?",
-        "linkedin": (
-            "LINKEDIN: role title + 2-line fit summary + ask to connect about this opening. "
-            "250–280 chars."
-        ),
+        "tone": "Clear and easy to forward. Up to three short fit lines are fine.",
     },
     ContactTier.GENERAL_RECRUITER: {
         "label": "General recruiter / HR",
-        "email_words": "80-120",
-        "linkedin_chars": "200-280",
-        "subject_patterns": [
-            "Interest in {Role title} at {Company}",
-            "{Role title} — {Your name}",
+        "email_words": "40-80",
+        "max_words": 90,
+        "linkedin_chars": "under 200",
+        "subject_examples": ["{Role} role", "Question about the {Role} opening"],
+        "goal": "Find the right recruiter or the application link.",
+        "ask": "Ask who recruits for this role, or for the application link.",
+        "ask_examples": [
+            "Do you know which recruiter covers this role?",
+            "Could you point me to the application for this role?",
         ],
-        "structure": (
-            "EMAIL structure (strict):\n"
-            "1) Role title + why this company (one sentence each).\n"
-            "2) Two-sentence human summary of qualifications — plain language.\n"
-            "3) Graduation timing if relevant.\n"
-            "4) Polite ask about process or right contact.\n"
-            "Target 80–120 words. Minimal jargon and acronyms."
-        ),
-        "tone": "Warm, plain language. No architecture or paper citations unless JD is highly technical.",
-        "cta": "Could you point me to the right person or process for this role?",
-        "linkedin": "LINKEDIN: plain-language role interest + short qualification line. 200–280 chars.",
+        "tone": "Plain language, no jargon.",
     },
     ContactTier.OTHER: {
-        "label": "Related contact (tier unclear)",
-        "email_words": "100-130",
-        "linkedin_chars": "250-280",
-        "subject_patterns": ["{Role title} @ {Company}", "Quick question on {Company} {team}"],
-        "structure": (
-            "EMAIL: research hook → brief fit (1 project) → clear ask about the role or routing. "
-            "100–130 words. Match technical depth to contact.title."
-        ),
-        "tone": "Balanced professional.",
-        "cta": "Would you be open to pointing me in the right direction for this role?",
-        "linkedin": "LINKEDIN: hook + role interest + soft ask. 250–280 chars.",
+        "label": "Related contact (role unclear)",
+        "email_words": "40-80",
+        "max_words": 90,
+        "linkedin_chars": "under 200",
+        "subject_examples": ["{Role} role", "Question about the {team} team"],
+        "goal": "Find the right person for this role.",
+        "ask": "Ask who the right person is for the role.",
+        "ask_examples": ["Do you know who I should talk to about this role?"],
+        "tone": "Plain and brief.",
     },
 }
 
@@ -202,30 +181,22 @@ _TIER_LABELS: dict[ContactTier, str] = {
 
 _EVAL_CRITERIA_EXTRA: dict[ContactTier, list[str]] = {
     ContactTier.EXECUTIVE: [
-        "Email under ~100 words — concise for a senior leader",
-        "Ask is routing/referral to hiring owner, not a deep technical interview request",
-        "No long bullet lists or stack dumps",
+        "Under ~70 words; asks only who owns hiring, never for a call",
     ],
     ContactTier.HIRING_MANAGER: [
-        "Technical specificity appropriate for a hiring manager",
-        "Shows understanding of team/role scope, not generic interest",
-        "Includes a thoughtful question about the team's work",
+        "One concrete technical detail that fits the team; asks for a short call about the role",
     ],
     ContactTier.TEAM_ENGINEER: [
-        "Collegial engineer-to-engineer tone",
-        "Low-pressure referral or team perspective ask",
+        "Peer tone; one specific question about the team; no referral ask",
     ],
     ContactTier.ROLE_RECRUITER: [
-        "Role title and fit are easy to forward to HM (bullets or crisp summary)",
-        "Balanced technical summary (not too deep, not too vague)",
+        "Easy to forward; asks to pass the resume to the hiring manager; visa wording copied exactly",
     ],
     ContactTier.GENERAL_RECRUITER: [
-        "Plain language; minimal unexplained jargon",
-        "Clear role interest without technical overload",
+        "Plain language; asks for the right recruiter or the application link",
     ],
     ContactTier.CMU_ALUMNI: [
-        "CMU / Carnegie Mellon mentioned in the first two sentences of the email",
-        "Warm alumni tone; low pressure",
+        "Mentions CMU early, once; asks for a short chat; no job or referral language",
     ],
 }
 
@@ -322,37 +293,95 @@ def get_tier_template(tier: ContactTier) -> dict[str, Any]:
     return _TIER_TEMPLATES.get(tier, _TIER_TEMPLATES[ContactTier.OTHER])
 
 
+_ROLE_NOISE_RE = re.compile(
+    r"\s*(\([^)]*\)|\[[^\]]*\]|\s[-–—|]\s*.*\b(20\d\d|start|remote|hybrid|onsite|usa?)\b.*)$",
+    re.I,
+)
+
+
+def short_role_title(title: str | None) -> str:
+    """'Software Engineer Graduate (TikTok Recommendation) - 2027 Start' → 'Software Engineer Graduate'."""
+    text = " ".join((title or "").split())
+    # Some boards turn "AI/ML" into "AI_ML".
+    text = re.sub(r"\b([A-Z]{2,})_([A-Z]{2,})\b", r"\1/\2", text)
+    for _ in range(3):
+        trimmed = _ROLE_NOISE_RE.sub("", text).strip()
+        if not trimmed or trimmed == text:
+            break
+        text = trimmed
+    return text or (title or "").strip()
+
+
+def max_words_for_tier(tier: ContactTier) -> int:
+    return int(get_tier_template(tier).get("max_words") or 100)
+
+
+def format_tier_cta(
+    tier: ContactTier,
+    *,
+    company: str | None = None,
+    role_title: str | None = None,
+) -> str:
+    """The ask *intent* for this tier (not a sentence to paste)."""
+    template = get_tier_template(tier)
+    text = str(template.get("ask") or "")
+    role = short_role_title(role_title) if role_title else "the"
+    if company:
+        text = text.replace("{Company}", company)
+    return text.replace("{role}", role)
+
+
 def build_draft_system_prompt(
     *,
     tier: ContactTier,
     revision_feedback: str | None = None,
     graduation: str | None = None,
     role_search: str | None = None,
+    company: str | None = None,
+    role_title: str | None = None,
 ) -> str:
     template = get_tier_template(tier)
+    role = short_role_title(role_title) or "the open"
+    subjects = ", ".join(
+        f'"{s.replace("{Role}", role).replace("{role}", role).replace("{team}", "team")}"'
+        for s in template["subject_examples"]
+    )
+    ask_examples = "\n".join(f"  - {e}" for e in template.get("ask_examples") or [])
     parts = [
-        "Write personalized cold outreach (email + LinkedIn connection note) for an F-1 student "
-        "job seeker pursuing a specific opening.",
+        "You write one cold email and one LinkedIn connection note from a graduate student at "
+        f"Carnegie Mellon to a person at {company or 'a company'} about the {role} role.",
         _COMMON_RULES,
+        _EMAIL_FORMAT,
         _VISA_RULE,
-        f"Audience: {template['label']}.",
-        f"Tone: {template['tone']}",
-        f"Email length: {template['email_words']} words.",
-        f"Suggested subject patterns: {', '.join(template['subject_patterns'])}.",
-        template["structure"],
-        f"Primary CTA style: {template['cta']}.",
-        template["linkedin"],
+        f"WHO THEY ARE: {template['label']}.",
+        f"GOAL: {template['goal']}",
+        f"TONE: {template['tone']}",
+        "THE ASK: " + template["ask"] + " Phrase it in your own words. Example phrasings, do not "
+        "copy them word for word:\n" + ask_examples,
+        f"LENGTH: email body {template['email_words']} words before the sign-off. "
+        "LinkedIn note under 200 characters, one or two sentences, same goal as the email, no sign-off.",
+        f"SUBJECT LINE ideas (vary them): {subjects}.",
+        "Refer to the role by its short name. If research.recipient_facts is empty, do not mention "
+        "anything about the person beyond their role and team.",
+        "APPLICATION: follow application.note in the input. Say he applied only when "
+        "application.applied is true; otherwise never say or imply it, in the subject or the body.",
     ]
-    if graduation:
+    if graduation and tier in (ContactTier.ROLE_RECRUITER, ContactTier.GENERAL_RECRUITER):
         parts.append(
-            f"Include graduation in {graduation} and interest in {role_search or 'full-time roles'} "
-            "in the email close (before sign-off) unless tier rules say otherwise for executives "
-            "(executives: graduation may be one short clause only)."
+            f"Mention graduating in {graduation} (exactly) in one short clause and that you are looking "
+            "for full-time roles like this one. Do not list other role types; it costs words and "
+            "dilutes the ask."
         )
+    elif graduation:
+        parts.append(f"Graduation ({graduation}) is optional, at most one short clause.")
+    parts.append(_STYLE_EXAMPLES)
     parts.append(_JSON_FORMAT)
     system = "\n\n".join(parts)
     if revision_feedback:
-        system += f"\n\nRevise using this feedback — do not ignore it:\n{revision_feedback}"
+        system += (
+            "\n\nREVISION: rewrite the draft and fix every point below. Keep what was good.\n"
+            + revision_feedback
+        )
     return system
 
 
@@ -364,32 +393,33 @@ def evaluation_criteria_for_tier(
 ) -> list[str]:
     template = get_tier_template(tier)
     base = [
-        "Opens with a specific research hook (not 'I hope this email finds you well')",
-        "Names 1–2 concrete projects/experiences from candidate resume/GitHub — not generic claims",
-        f"Email length appropriate for tier ({template['email_words']} words)",
-        "LinkedIn note within character limit and different strategy than email (not a copy-paste)",
-        "Professional human tone; no corporate boilerplate",
-        "Clear ask without being pushy",
-        "No placeholders or invented facts",
+        "Opens with 'Hi {first name},' and the first sentence says why they are writing to this person",
+        "Does not open with a résumé sentence ('I'm a master's student in ...')",
+        "One relevant project with one concrete detail, described in plain words",
+        "Mentions something about the recipient only if research cites it",
+        "No em or en dashes, no exclamation marks, no stock phrases",
+        f"Email length within {template['email_words']} words before the sign-off",
+        "Ends with one specific question; simple 'Thanks, {first name}' sign-off",
+        "LinkedIn note under 200 characters and not a copy of the email",
+        "Sounds like a real graduate student wrote it quickly; nothing invented",
     ]
-    if graduation and tier != ContactTier.EXECUTIVE:
-        role = role_search or "full-time roles"
-        base.append(f"Mentions graduating in {graduation} and interest in {role}")
-    elif graduation and tier == ContactTier.EXECUTIVE:
-        base.append(f"Graduation ({graduation}) mentioned briefly if at all — brevity prioritized")
+    if graduation and tier in (ContactTier.ROLE_RECRUITER, ContactTier.GENERAL_RECRUITER):
+        base.append(f"Mentions graduating in {graduation}; does not list other role types")
+    elif graduation:
+        base.append(f"Does not lead with graduation ({graduation}) or visa")
     return base + _EVAL_CRITERIA_EXTRA.get(tier, [])
 
 
 def build_evaluator_system_prompt(*, tier: ContactTier) -> str:
     template = get_tier_template(tier)
     return (
-        "You evaluate cold outreach drafts for a technical job seeker (F-1 student). "
+        "You review cold outreach written by a graduate student. "
         f"The contact tier is {tier.name} ({template['label']}). "
-        f"Email should be ~{template['email_words']} words. "
-        "acceptable=true only if BOTH email and LinkedIn would plausibly earn a reply "
-        "and meet tier-specific structure/tone. "
+        f"The email should be {template['email_words']} words before the sign-off. "
+        "Reject drafts that read as templated or AI-written: résumé-sentence openers, flattery, "
+        "claims about the recipient without a source, dashes, stock phrases, more than one ask. "
+        "acceptable=true only if both the email and the LinkedIn note would plausibly get a reply. "
         "Return ONLY JSON: "
-        '{"acceptable": bool, "grade": "good"|"needs_work", "feedback": "specific actionable fixes", '
-        '"email_score": 0-100, "linkedin_score": 0-100}. '
-        "feedback must cite what to fix (hook, length, tone, CTA, CMU mention, etc.)."
+        '{"acceptable": bool, "grade": "good"|"needs_work", "feedback": "specific fixes", '
+        '"email_score": 0-100, "linkedin_score": 0-100}.'
     )

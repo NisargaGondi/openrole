@@ -49,3 +49,32 @@ def test_quota_adds_cmu_alumni():
     alumni = sum(1 for c in selected if c.is_cmu_alumni)
     assert alumni >= 3
     assert len(selected) <= 13
+
+
+def test_quota_pins_prior_engineers_on_rerun():
+    """A previously saved engineer stays even if new search scores others higher."""
+    newcomers = [_contact(f"New{i}", ContactTier.TEAM_ENGINEER, 99 - i) for i in range(6)]
+    pinned = [_contact("KeepMe", ContactTier.TEAM_ENGINEER, 10)]
+    selected = select_contacts_by_quota(newcomers + pinned, pinned=pinned)
+    names = {c.full_name for c in selected}
+    assert "KeepMe" in names
+
+
+def test_quota_excludes_departed():
+    pool = [
+        _contact("Gone", ContactTier.TEAM_ENGINEER, 99),
+        _contact("Stay", ContactTier.TEAM_ENGINEER, 80),
+        _contact("Exec1", ContactTier.EXECUTIVE, 90),
+        _contact("Exec2", ContactTier.EXECUTIVE, 89),
+        _contact("Exec3", ContactTier.EXECUTIVE, 88),
+        _contact("Mgr1", ContactTier.HIRING_MANAGER, 87),
+        _contact("Mgr2", ContactTier.HIRING_MANAGER, 86),
+        _contact("Mgr3", ContactTier.HIRING_MANAGER, 85),
+        _contact("Eng2", ContactTier.TEAM_ENGINEER, 84),
+        _contact("Eng3", ContactTier.TEAM_ENGINEER, 83),
+        _contact("Eng4", ContactTier.TEAM_ENGINEER, 82),
+    ]
+    pool[0].metadata_json["employment_status"] = "departed"
+    selected = select_contacts_by_quota(pool)
+    assert all(c.full_name != "Gone" for c in selected)
+    assert any(c.full_name == "Stay" for c in selected)

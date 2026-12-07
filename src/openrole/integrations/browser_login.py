@@ -27,7 +27,9 @@ async def careershift_interactive_login(*, force: bool = True, clear_profile: bo
     from patchright.async_api import async_playwright
 
     from openrole.scrapers.careershift_auth import CONTACTS_SEARCH_URL, session_is_ready
+    from openrole.scrapers.handshake_client import sanitize_playwright_browsers_path
 
+    sanitize_playwright_browsers_path()
     if clear_profile:
         _clear_profile(CAREERSHIFT_PROFILE_DIR)
     _unlock_profile(CAREERSHIFT_PROFILE_DIR)
@@ -68,7 +70,9 @@ async def handshake_interactive_login(*, force: bool = True, clear_profile: bool
     from patchright.async_api import async_playwright
 
     from openrole.scrapers.handshake_auth import session_is_ready
+    from openrole.scrapers.handshake_client import sanitize_playwright_browsers_path
 
+    sanitize_playwright_browsers_path()
     if clear_profile:
         _clear_profile(HANDSHAKE_PROFILE_DIR)
     _unlock_profile(HANDSHAKE_PROFILE_DIR)

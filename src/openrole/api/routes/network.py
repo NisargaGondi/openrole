@@ -59,7 +59,7 @@ def network_by_company(limit_companies: int = 500):
                     "company_name": company.name,
                     "company_domain": company.domain,
                     "jobs": [{"id": j.id, "title": j.title, "status": j.status.value} for j in jobs],
-                    "contacts": [contact_to_dict(c) for c in contacts],
+                    "contacts": [contact_to_dict(c, job_title_by_id=job_title_by_id) for c in contacts],
                     "drafts": draft_payload,
                 }
             )

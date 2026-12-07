@@ -50,7 +50,6 @@ def draft_worker_node(state: DraftWorkerState) -> dict:
 
 def aggregate_outreach_node(state: dict) -> dict:
     """Fan-in after Send workers complete."""
-    drafts = state.get("outreach_drafts") or []
     evals = state.get("draft_evaluations") or []
     return {
         "pipeline_stage": "outreach_drafted",

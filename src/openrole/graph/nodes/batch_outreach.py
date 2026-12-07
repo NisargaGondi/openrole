@@ -30,6 +30,7 @@ def batch_research_node(state: OpenRoleState) -> dict:
         job_id=job_id,
         contact_ids=contact_ids,
         on_progress=_on_progress,
+        **({"preserve_existing": True} if PipelineOptions.from_state(state.get("pipeline_options")).preserve_saved_work else {}),
     )
     progress.append(stamp(f"Research complete — {result.get('researched', 0)} brief(s)"))
 
@@ -66,6 +67,7 @@ def batch_drafts_node(state: OpenRoleState) -> dict:
         job_id=job_id,
         contact_ids=contact_ids,
         on_progress=_on_progress,
+        **({"preserve_existing": True} if PipelineOptions.from_state(state.get("pipeline_options")).preserve_saved_work else {}),
     )
     progress.append(stamp(f"Drafts complete — {len(result.get('drafts') or [])} message(s) saved"))
 

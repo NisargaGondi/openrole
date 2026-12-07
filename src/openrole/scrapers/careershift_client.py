@@ -9,10 +9,8 @@ Security model mirrors Handshake:
 from __future__ import annotations
 
 import asyncio
-import json
 import os
 import re
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -35,7 +33,7 @@ _RESULT_CARD = '[class*="jobCard"][role="button"]'
 _EMAIL_ON_PAGE_RE = re.compile(r"[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}", re.I)
 _DEFAULT_BATCH_TIMEOUT_S = 120.0
 _MAX_DETAIL_PER_QUERY = 8
-_MAX_EMAIL_WAIT_S = 1.5
+_MAX_EMAIL_WAIT_S = 3.0
 
 _PATCHRIGHT_HINT = (
     "Patchright Chromium is missing. Run once:\n"
@@ -141,74 +139,213 @@ def fetch_contact_email(
     full_name: str,
     title: str | None = None,
 ) -> dict[str, Any]:
-    """Search CareerShift for one person and open the detail panel to reveal email."""
+    """Search CareerShift for one person and open the detail panel to reveal email.
+
+    Fallback order (stop at the first usable email):
+      1. Full name + company
+      2. First name + company
+      3. Full name without company
+    """
     if not is_ready():
         return {
             "ok": False,
             "error": "CareerShift not ready — run careershift_login.py from Settings sidebar.",
         }
 
-    keywords = [full_name.strip()]
-    if title:
-        short = title.split(",")[0].strip()
-        if short and short.lower() not in full_name.lower():
-            keywords.append(short[:48])
+    company = (company_name or "").strip()
+    first_name = _first_name_for_search(full_name)
+    rounds: list[tuple[str, str, bool]] = []
+    # (search_name, company_filter, fill_company_combobox)
+    for search_name in _careershift_search_names(full_name):
+        rounds.append((search_name, company, True))
+    if first_name and first_name.lower() != _normalize_person_name(full_name):
+        rounds.append((first_name, company, True))
+    for search_name in _careershift_search_names(full_name):
+        rounds.append((search_name, "", False))
 
+    rows: list[dict[str, Any]] = []
+    last_match: dict[str, Any] | None = None
+    tried: list[str] = []
     try:
-        rows = search_contacts_batch(
-            [
-                {
-                    "company_name": company_name,
-                    "position_keywords": keywords,
-                    "max_results": 8,
-                    "force_detail": True,
-                    "max_detail": 1,
+        for search_name, company_filter, fill_company in rounds:
+            label = f"{search_name!r}" + (f" @ {company_filter}" if company_filter else " (name only)")
+            if label in tried:
+                continue
+            tried.append(label)
+            batch = search_contacts_batch_email_fetch(
+                [
+                    {
+                        "company_name": company_filter or company or " ",
+                        "contact_name": search_name,
+                        "contact_title": title,
+                        "skip_company_combobox": not fill_company or not company_filter,
+                        "max_results": 8,
+                        "force_detail": True,
+                        "max_detail": 1,
+                    }
+                ]
+            )
+            rows = batch or rows
+            match = _disambiguate_contact_rows(
+                batch,
+                full_name=full_name,
+                company_name=company_filter or None,
+                title=title,
+            )
+            if match is None:
+                continue
+            last_match = match
+            accepted = _accepted_email_from_match(
+                match,
+                full_name=full_name,
+                company_name=company or None,
+            )
+            if accepted:
+                email, fields = accepted
+                return {
+                    "ok": True,
+                    "email": email,
+                    "fields": fields,
+                    "raw": match,
+                    "search_round": label,
                 }
-            ]
-        )
     except (CareerShiftNotConfiguredError, CareerShiftSessionError, CareerShiftSearchError) as exc:
         return {"ok": False, "error": str(exc)}
     except Exception as exc:
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
 
-    match = _best_name_match(rows, full_name)
-    if match is None:
-        return {
-            "ok": False,
-            "error": f"No CareerShift match for {full_name!r} at {company_name}.",
-        }
-
-    fields = person_to_fields(match)
-    email = clean_email(fields.get("email"))
-    if not email:
+    if last_match is not None:
+        fields = person_to_fields(last_match)
         return {
             "ok": False,
             "error": (
                 "CareerShift found a profile but no email "
-                "(daily detail-view limit or panel did not load)."
+                "(daily detail-view limit, wrong person, or panel did not load)."
             ),
             "match": fields,
+            "tried": tried,
         }
+    if not rows:
+        return {
+            "ok": False,
+            "error": (
+                f"No CareerShift profile found for {full_name!r} "
+                f"(not in their database or name spelling differs)."
+            ),
+            "tried": tried,
+        }
+    return {
+        "ok": False,
+        "error": f"No CareerShift match for {full_name!r} at {company or 'any company'}.",
+        "tried": tried,
+    }
 
-    return {"ok": True, "email": email, "fields": fields, "raw": match}
+
+def _first_name_for_search(full_name: str) -> str | None:
+    """First token with parenthetical nicknames stripped."""
+    cleaned = re.sub(r"\s*\([^)]*\)", " ", full_name or "")
+    tokens = re.sub(r"\s+", " ", cleaned).strip().split()
+    return tokens[0] if tokens else None
 
 
-def _best_name_match(rows: list[dict[str, Any]], full_name: str) -> dict[str, Any] | None:
-    target = full_name.strip().lower()
+def _accepted_email_from_match(
+    match: dict[str, Any],
+    *,
+    full_name: str,
+    company_name: str | None,
+) -> tuple[str, dict[str, Any]] | None:
+    """Return (email, fields) only when the row is a credible match for this search."""
+    fields = person_to_fields(match)
+    email = clean_email(fields.get("email"))
+    if not email:
+        return None
+
+    # Reject rows that do not share any name token with the target person.
+    if not (_name_tokens(full_name) & _name_tokens(fields.get("full_name") or "")):
+        return None
+
+    org = fields.get("organization_name")
+    if company_name and str(company_name).strip():
+        if org and not _company_name_matches(str(org), company_name):
+            # Wrong employer (e.g. RLB email while searching Stripe).
+            return None
+        if not org and not _email_domain_looks_like_company(email, company_name):
+            # Detail panel omitted company and domain does not look like the employer.
+            return None
+
+    return email, fields
+
+
+def _email_domain_looks_like_company(email: str, company_name: str) -> bool:
+    """Loose check: stripe.com matches Stripe; cn.rlb.com does not."""
+    domain = (email.split("@")[-1] or "").lower()
+    if not domain or domain in {"gmail.com", "yahoo.com", "hotmail.com", "outlook.com"}:
+        return False
+    company = re.sub(r"[^a-z0-9]", "", (company_name or "").lower())
+    if not company:
+        return False
+    domain_core = domain.split(".")[0].replace("-", "")
+    if company in domain_core or domain_core in company:
+        return True
+    # Common short forms: "Stripe" ↔ stripe, "OpenAI" ↔ openai
+    if len(company) >= 4 and company[:4] in domain_core:
+        return True
+    return False
+
+
+def _normalize_person_name(name: str) -> str:
+    """Strip parenthetical nicknames: 'Theodoros (Theo) Pappas' -> 'theodoros pappas'."""
+    cleaned = re.sub(r"\s*\([^)]*\)", " ", name or "")
+    return re.sub(r"\s+", " ", cleaned).strip().lower()
+
+
+def _name_tokens(name: str) -> set[str]:
+    return {tok for tok in _normalize_person_name(name).split() if tok}
+
+
+def _careershift_search_names(full_name: str) -> list[str]:
+    """Search-name variants — CareerShift chokes on parenthetical nicknames in the Name field."""
+    raw = full_name.strip()
+    variants: list[str] = []
+    seen: set[str] = set()
+
+    def add(value: str) -> None:
+        cleaned = re.sub(r"\s+", " ", value).strip()
+        key = cleaned.lower()
+        if cleaned and key not in seen:
+            seen.add(key)
+            variants.append(cleaned)
+
+    add(raw)
+    no_paren = re.sub(r"\s*\([^)]*\)", " ", raw)
+    add(no_paren)
+    tokens = no_paren.split()
+    if len(tokens) >= 2:
+        add(f"{tokens[0]} {tokens[-1]}")
+    return variants
+
+
+def _best_name_match(
+    rows: list[dict[str, Any]],
+    full_name: str,
+    *,
+    require_name_overlap: bool = False,
+) -> dict[str, Any] | None:
+    target = _normalize_person_name(full_name)
     if not target or not rows:
         return None
-    target_parts = set(target.split())
+    target_parts = _name_tokens(full_name)
 
     best: dict[str, Any] | None = None
     best_score = -1
     for row in rows:
         fields = person_to_fields(row)
-        name = (fields.get("full_name") or "").strip().lower()
+        name = _normalize_person_name(fields.get("full_name") or "")
         if not name:
             continue
         if name == target:
             return row
-        parts = set(name.split())
+        parts = _name_tokens(fields.get("full_name") or "")
         overlap = len(target_parts & parts)
         score = overlap * 10
         if target in name or name in target:
@@ -218,7 +355,59 @@ def _best_name_match(rows: list[dict[str, Any]], full_name: str) -> dict[str, An
         if score > best_score:
             best_score = score
             best = row
-    return best if best_score >= 10 else (rows[0] if rows else None)
+
+    if require_name_overlap and len(rows) == 1 and best is not None:
+        name_parts = _name_tokens(person_to_fields(best).get("full_name") or "")
+        if target_parts & name_parts:
+            return best
+
+    if best_score >= 10:
+        return best
+    if require_name_overlap and best is not None and best_score >= 5:
+        return best
+    return rows[0] if rows and not require_name_overlap else None
+
+
+def search_contacts_batch_email_fetch(queries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Headless one-shot CareerShift search for manual email fetch (no daemon window)."""
+    headless = scrape_headless_enabled("OPENROLE_CAREERSHIFT_EMAIL_FETCH_HEADLESS", default=True)
+    timeout = _batch_timeout_s() + 15
+    try:
+        return asyncio.run(
+            asyncio.wait_for(_search_contacts_batch_headless_async(queries, headless=headless), timeout=timeout)
+        )
+    except asyncio.TimeoutError as exc:
+        raise CareerShiftSearchError(
+            f"CareerShift email fetch timed out after {int(timeout)}s."
+        ) from exc
+
+
+async def _search_contacts_batch_headless_async(
+    queries: list[dict[str, Any]],
+    *,
+    headless: bool,
+) -> list[dict[str, Any]]:
+    from openrole.scrapers.careershift_session import CareerShiftBrowserSession
+
+    session = CareerShiftBrowserSession()
+    await session.start(headless=headless)
+    try:
+        return await session.search_batch(queries)
+    finally:
+        await session.close()
+
+
+def _title_for_cs_search(title: str | None, company_name: str | None = None) -> str | None:
+    """Strip company suffix from titles like 'Manager - Netflix' before advanced title search."""
+    if not title:
+        return None
+    short = title.split(",")[0].strip()
+    if company_name:
+        for sep in (f" - {company_name}", f" @ {company_name}", f" at {company_name}"):
+            if short.endswith(sep):
+                short = short[: -len(sep)].strip()
+                break
+    return short[:48] if short else None
 
 
 def probe_careershift(*, company_name: str = "Google") -> dict[str, Any]:
@@ -423,20 +612,28 @@ async def _fill_contact_search(
     page,
     *,
     company_name: str,
+    contact_name: str | None = None,
     school_name: str | None = None,
     location: str | None = None,
     position_keywords: list[str] | None = None,
+    skip_company_combobox: bool = False,
 ) -> None:
-    """Fill contacts search — company, optional school, optional title keyword."""
+    """Fill contacts search — name, company, optional school, optional title keyword."""
     await _ensure_contacts_search_ready(page)
     await _clear_search_fields(page)
+
+    if contact_name and contact_name.strip():
+        name_field = page.get_by_placeholder("Name").first
+        if await name_field.count() > 0:
+            await _type_into_field(name_field, contact_name.strip())
 
     if school_name:
         school = page.get_by_placeholder("School Attended").first
         if await school.count() > 0:
             await _type_into_field(school, school_name)
 
-    await _fill_company_combobox(page, company_name)
+    if not skip_company_combobox and company_name.strip():
+        await _fill_company_combobox(page, company_name)
 
     if position_keywords:
         await _enable_advanced_search(page)
@@ -493,7 +690,7 @@ async def _fill_company_combobox_once(page, company_name: str) -> None:
         combo_input = bar.locator('input[role="combobox"]').last
     await combo_input.wait_for(state="attached", timeout=8_000)
     await combo_input.fill(company_name)
-    await asyncio.sleep(0.9)
+    await _wait_for_company_options(page)
 
     await _select_company_option(page, company_name)
 
@@ -531,6 +728,72 @@ async def _soft_reset_between_queries(page) -> None:
     await asyncio.sleep(0.2)
 
 
+async def _wait_for_company_options(page, *, max_wait_s: float = 2.0) -> int:
+    """CareerShift loads company suggestions asynchronously — wait until stable."""
+    deadline = asyncio.get_running_loop().time() + max_wait_s
+    last_count = -1
+    stable_reads = 0
+    while asyncio.get_running_loop().time() < deadline:
+        count = await page.get_by_role("option").count()
+        if count == last_count and count > 0:
+            stable_reads += 1
+            if stable_reads >= 2:
+                return count
+        else:
+            stable_reads = 0
+        last_count = count
+        await asyncio.sleep(0.25)
+    return await page.get_by_role("option").count()
+
+
+def _pick_company_option_index(option_texts: list[str], company_name: str) -> int:
+    """Choose the best company dropdown row (exact name > Contains > fuzzy)."""
+    target = company_name.strip().lower()
+    if not option_texts:
+        return -1
+
+    contains_idx = -1
+    exact_idx = -1
+    best_fuzzy = (-1, -1)
+
+    for idx, raw in enumerate(option_texts):
+        text = raw.strip()
+        tl = text.lower()
+        if tl.startswith("contains"):
+            if target in tl:
+                contains_idx = idx
+            continue
+
+        first_line = text.splitlines()[0].strip()
+        if len(first_line) > 96:
+            continue
+        if first_line.lower() == target or first_line.lower().startswith(f"{target} "):
+            exact_idx = idx
+            continue
+        leading = first_line.split()[0] if first_line.split() else ""
+        if leading.lower() == target:
+            exact_idx = idx
+            continue
+
+        tokens = [t for t in re.sub(r"[^a-z0-9]+", " ", target).split() if len(t) > 2]
+        text_l = first_line.lower()
+        score = sum(1 for tok in tokens if tok in text_l)
+        if target in text_l:
+            score += 3
+        if len(first_line.split()) > 8:
+            score -= 4
+        if score > best_fuzzy[0]:
+            best_fuzzy = (score, idx)
+
+    if exact_idx >= 0:
+        return exact_idx
+    if contains_idx >= 0:
+        return contains_idx
+    if best_fuzzy[0] > 0:
+        return best_fuzzy[1]
+    return 0
+
+
 async def _select_company_option(page, company_name: str) -> None:
     options = page.get_by_role("option")
     count = await options.count()
@@ -538,23 +801,13 @@ async def _select_company_option(page, company_name: str) -> None:
         await page.keyboard.press("Enter")
         return
 
-    tokens = [t for t in re.sub(r"[^a-z0-9]+", " ", company_name.lower()).split() if len(t) > 2]
-    best_idx = -1
-    best_score = -1
+    option_texts: list[str] = []
     for idx in range(count):
-        text = (await options.nth(idx).inner_text()).strip()
-        if text.lower().startswith("contains"):
-            continue
-        text_l = text.lower()
-        score = sum(1 for t in tokens if t in text_l)
-        if company_name.lower() in text_l:
-            score += 3
-        if score > best_score:
-            best_score = score
-            best_idx = idx
+        option_texts.append((await options.nth(idx).inner_text()).strip())
 
-    if best_idx >= 0 and best_score > 0:
-        await options.nth(best_idx).click()
+    pick = _pick_company_option_index(option_texts, company_name)
+    if pick < 0:
+        await page.keyboard.press("Enter")
         return
 
     for label in (company_name, f"{company_name} Inc"):
@@ -563,7 +816,278 @@ async def _select_company_option(page, company_name: str) -> None:
             await opt.first.click()
             return
 
-    await options.first.click()
+    await options.nth(pick).click()
+
+
+def _normalize_company_key(name: str | None) -> str:
+    if not name:
+        return ""
+    return re.sub(r"[^a-z0-9]+", "", name.lower())
+
+
+def _company_name_matches(row_company: str | None, target_company: str) -> bool:
+    if not target_company.strip():
+        return True
+    if not row_company:
+        return False
+    row_key = _normalize_company_key(row_company)
+    target_key = _normalize_company_key(target_company)
+    if not row_key or not target_key:
+        return False
+    return row_key == target_key or target_key in row_key or row_key in target_key
+
+
+def _filter_rows_by_company(rows: list[dict[str, Any]], company_name: str) -> list[dict[str, Any]]:
+    if not company_name.strip():
+        return rows
+    matched: list[dict[str, Any]] = []
+    for row in rows:
+        fields = person_to_fields(row)
+        org = fields.get("organization_name") or row.get("company")
+        if _company_name_matches(str(org) if org else None, company_name):
+            matched.append(row)
+    return matched
+
+
+_TITLE_STOP = frozenset(
+    {
+        "and",
+        "the",
+        "for",
+        "with",
+        "senior",
+        "staff",
+        "lead",
+        "head",
+        "vice",
+        "president",
+    }
+)
+
+
+def _name_overlap_score(full_name: str, row_name: str) -> int:
+    target = _normalize_person_name(full_name)
+    name = _normalize_person_name(row_name)
+    if not name:
+        return 0
+    if name == target:
+        return 100
+    target_parts = _name_tokens(full_name)
+    parts = _name_tokens(row_name)
+    overlap = len(target_parts & parts)
+    if len(target_parts) >= 2 and overlap < 2:
+        return 0
+    score = overlap * 10
+    if target in name or name in target:
+        score += 5
+    return score
+
+
+def _rows_with_name_overlap(rows: list[dict[str, Any]], full_name: str) -> list[dict[str, Any]]:
+    matched: list[dict[str, Any]] = []
+    for row in rows:
+        if _name_overlap_score(full_name, _row_display_name(row)) >= 10:
+            matched.append(row)
+    return matched
+
+
+def _title_tokens(title: str | None) -> set[str]:
+    if not title:
+        return set()
+    cleaned = _title_for_cs_search(title) or title
+    raw = re.sub(r"[^a-z0-9]+", " ", cleaned.lower())
+    return {tok for tok in raw.split() if len(tok) > 2 and tok not in _TITLE_STOP}
+
+
+def _title_match_score(row_title: str | None, target_title: str | None) -> int:
+    if not target_title or not row_title:
+        return 0
+    row_tokens = _title_tokens(row_title)
+    target_tokens = _title_tokens(target_title)
+    if not row_tokens or not target_tokens:
+        return 0
+    overlap = len(row_tokens & target_tokens)
+    if overlap == 0:
+        return 0
+    return overlap * 10 + min(overlap, 3) * 5
+
+
+def _filter_rows_by_title(rows: list[dict[str, Any]], title: str) -> list[dict[str, Any]]:
+    if not title.strip():
+        return rows
+    scored = [
+        (row, _title_match_score(person_to_fields(row).get("title"), title)) for row in rows
+    ]
+    best_score = max((score for _, score in scored), default=0)
+    if best_score <= 0:
+        return []
+    threshold = max(10, best_score - 5)
+    return [row for row, score in scored if score >= threshold]
+
+
+def _score_disambiguated_row(
+    row: dict[str, Any],
+    *,
+    full_name: str,
+    company_name: str | None,
+    title: str | None,
+) -> int:
+    fields = person_to_fields(row)
+    score = _name_overlap_score(full_name, fields.get("full_name") or "")
+    org = fields.get("organization_name")
+    if company_name and _company_name_matches(str(org) if org else None, company_name):
+        score += 50
+    elif company_name and org:
+        score -= 40
+    score += _title_match_score(fields.get("title"), title)
+    if fields.get("email"):
+        score += 1
+    return score
+
+
+def _disambiguate_contact_rows(
+    rows: list[dict[str, Any]],
+    *,
+    full_name: str,
+    company_name: str | None = None,
+    title: str | None = None,
+) -> dict[str, Any] | None:
+    """Pick one homonym: name overlap, then company, then title, then scored tiebreak."""
+    if not rows or not full_name.strip():
+        return None
+
+    candidates = _rows_with_name_overlap(rows, full_name)
+    if not candidates:
+        return None
+    if len(candidates) == 1:
+        return candidates[0]
+
+    if company_name and str(company_name).strip():
+        company_rows = _filter_rows_by_company(candidates, str(company_name))
+        if company_rows:
+            candidates = company_rows
+
+    if len(candidates) == 1:
+        return candidates[0]
+
+    if title and str(title).strip():
+        title_rows = _filter_rows_by_title(candidates, str(title))
+        if title_rows:
+            candidates = title_rows
+
+    if len(candidates) == 1:
+        return candidates[0]
+
+    best: dict[str, Any] | None = None
+    best_score = -10_000
+    for row in candidates:
+        score = _score_disambiguated_row(
+            row,
+            full_name=full_name,
+            company_name=company_name,
+            title=title,
+        )
+        if score > best_score:
+            best_score = score
+            best = row
+    return best
+
+
+def _row_display_name(row: dict[str, Any]) -> str:
+    return str(row.get("full_name") or row.get("name") or "").strip()
+
+
+def _prioritize_parsed_contacts(
+    parsed: list[dict[str, Any]],
+    *,
+    contact_name: str | None,
+    company_name: str | None,
+    contact_title: str | None = None,
+) -> list[dict[str, Any]]:
+    """Put the intended person first so detail-panel fetch opens the right card."""
+    if not parsed:
+        return parsed
+
+    ordered = list(parsed)
+    if contact_name and str(contact_name).strip():
+        best = _disambiguate_contact_rows(
+            ordered,
+            full_name=str(contact_name),
+            company_name=company_name,
+            title=contact_title,
+        )
+        if best is not None:
+            ordered = [best] + [row for row in ordered if row is not best]
+    elif company_name and str(company_name).strip():
+        company_rows = _filter_rows_by_company(ordered, str(company_name))
+        if company_rows:
+            ordered = company_rows + [row for row in ordered if row not in company_rows]
+    return ordered
+
+
+def _detail_card_order(
+    cards: list[dict[str, Any]],
+    *,
+    prefer_name: str | None,
+    prefer_company: str | None = None,
+    prefer_title: str | None = None,
+    max_detail: int,
+) -> list[int]:
+    """Choose which result-card indices to open — prefer name, then company, then title."""
+    if not cards or max_detail <= 0:
+        return []
+    scan_count = min(len(cards), _MAX_DETAIL_PER_QUERY)
+    open_count = min(scan_count, max_detail)
+    scan_cards = cards[:scan_count]
+    if not prefer_name:
+        return list(range(open_count))
+
+    rows = [to_ranking_person(card) for card in scan_cards]
+    best = _disambiguate_contact_rows(
+        rows,
+        full_name=prefer_name,
+        company_name=prefer_company,
+        title=prefer_title,
+    )
+    if best is None:
+        return list(range(open_count))
+
+    best_name = _normalize_person_name(_row_display_name(best))
+    pick: int | None = None
+    for idx, card in enumerate(scan_cards):
+        card_name = _normalize_person_name(str(card.get("full_name") or ""))
+        if card_name != best_name:
+            continue
+        if prefer_company:
+            org = card.get("company")
+            if _company_name_matches(str(org) if org else None, prefer_company):
+                pick = idx
+                break
+        elif pick is None:
+            pick = idx
+    if pick is None:
+        return list(range(open_count))
+    ordered = [pick] + [idx for idx in range(scan_count) if idx != pick]
+    return ordered[:max_detail]
+
+
+async def _result_cards_parsed(page) -> list[dict[str, Any]]:
+    cards = page.locator(_RESULT_CARD)
+    count = await cards.count()
+    parsed_cards: list[dict[str, Any]] = []
+    for idx in range(count):
+        try:
+            text = (await cards.nth(idx).inner_text()).strip()
+        except Exception:
+            continue
+        parsed = _parse_result_card_text(text)
+        if parsed and parsed.get("full_name"):
+            parsed_cards.append(parsed)
+            continue
+        first_line = text.splitlines()[0].strip() if text else ""
+        if first_line:
+            parsed_cards.append({"full_name": first_line})
+    return parsed_cards
 
 
 async def _enrich_contacts_from_detail_panels(
@@ -572,6 +1096,9 @@ async def _enrich_contacts_from_detail_panels(
     *,
     max_detail: int = _MAX_DETAIL_PER_QUERY,
     budget: _BatchBudget | None = None,
+    prefer_name: str | None = None,
+    prefer_company: str | None = None,
+    prefer_title: str | None = None,
 ) -> list[dict[str, Any]]:
     """Open top result cards and click View Contact Details to reveal email."""
     if not contacts:
@@ -580,19 +1107,26 @@ async def _enrich_contacts_from_detail_panels(
     enriched = list(contacts)
     cards = page.locator(_RESULT_CARD)
     card_count = await cards.count()
-    limit = min(card_count, max_detail, _MAX_DETAIL_PER_QUERY)
+    parsed_cards = await _result_cards_parsed(page)
+    card_indices = _detail_card_order(
+        parsed_cards,
+        prefer_name=prefer_name or (_row_display_name(enriched[0]) if enriched else None),
+        prefer_company=prefer_company,
+        prefer_title=prefer_title,
+        max_detail=min(card_count, max_detail, _MAX_DETAIL_PER_QUERY),
+    )
 
-    for idx in range(limit):
+    for card_idx in card_indices:
         if budget and budget.expired:
             break
         try:
-            await cards.nth(idx).click(timeout=4_000)
+            await cards.nth(card_idx).click(timeout=4_000)
             await asyncio.sleep(0.35)
             await _reveal_contact_details(page)
             detail = await _read_contact_detail_panel(page, already_revealed=True)
             if not detail:
                 continue
-            target = _match_contact_row(enriched, detail, idx)
+            target = _match_contact_row(enriched, detail, card_idx)
             if target is None:
                 continue
             _merge_detail_into_contact(target, detail)
@@ -607,9 +1141,9 @@ def _match_contact_row(
     detail: dict[str, Any],
     card_index: int,
 ) -> dict[str, Any] | None:
-    name_key = (detail.get("full_name") or "").lower()
+    name_key = _normalize_person_name(detail.get("full_name") or "")
     for row in enriched:
-        if row.get("full_name", "").lower() == name_key:
+        if _normalize_person_name(_row_display_name(row)) == name_key:
             return row
     if card_index < len(enriched):
         return enriched[card_index]
@@ -940,6 +1474,9 @@ async def _read_contact_detail_panel(
     if not already_revealed:
         await _reveal_contact_details(page)
     email = await _wait_for_real_email(page, timeout_s=_MAX_EMAIL_WAIT_S)
+    if not email:
+        await _reveal_contact_details(page)
+        email = await _wait_for_real_email(page, timeout_s=_MAX_EMAIL_WAIT_S)
     if not email:
         email = clean_email(await _read_label_value(page, "Email"))
 

@@ -210,6 +210,7 @@ def _resolve_via_llm(
         from langchain_core.messages import HumanMessage, SystemMessage
 
         from openrole.llm import get_chat_model
+        from openrole.vault.context import inject_vault_context
 
         context_parts = [f"Company: {company_name}"]
         if source_url:
@@ -228,7 +229,10 @@ def _resolve_via_llm(
             "Do not use job board domains (linkedin, greenhouse, workday, etc.)."
         )
         response = model.invoke(
-            [SystemMessage(content=system), HumanMessage(content="\n".join(context_parts))]
+            inject_vault_context(
+                [SystemMessage(content=system), HumanMessage(content="\n".join(context_parts))],
+                query=f"company domain {company_name}",
+            )
         )
         content = str(response.content).strip()
         if content.startswith("```"):

@@ -15,6 +15,7 @@ from openrole.db.repository import save_research_brief
 from openrole.db.session import session_scope
 from openrole.llm import get_chat_model
 from openrole.schemas.research import PersonResearchBrief, PublicSignal
+from openrole.vault.context import inject_vault_context
 from openrole.tools import apollo_client
 from openrole.tools.web_search import extract_url, is_configured as tavily_ready
 from openrole.tools.web_search import search_web
@@ -262,6 +263,7 @@ def gather_research_evidence(
         },
         "company": company_name,
         "target_job": {
+            "id": job.id,
             "title": job.title,
             "department": job.department,
             "locations": job.locations or [],
@@ -298,14 +300,13 @@ def build_research_brief(
     )
     gaps = list(meta_out.get("gaps") or [])
     layers = list(meta_out.get("layers") or [])
-    filtered_snippets = evidence.get("web_snippets") or []
 
     def _progress(msg: str) -> None:
         if on_progress:
             on_progress(msg)
 
     _progress(f"Synthesizing brief: {contact.full_name}")
-    brief_data = _synthesize_brief(evidence)
+    brief_data = _synthesize_brief(evidence, job_id=job.id)
     if brief_data:
         layers.append("llm")
         brief_data = _clean_synthesis_output(brief_data)
@@ -315,7 +316,6 @@ def build_research_brief(
 
     public_signals = _parse_public_signals(brief_data.get("public_signals"))
     apollo_facts = evidence.get("apollo_facts") or {}
-    tier = resolve_contact_tier(contact)
 
     return PersonResearchBrief(
         contact_id=contact.id,
@@ -416,12 +416,27 @@ def _gather_tavily_evidence(
     )
     seen_urls: set[str] = set()
     merged: list[dict[str, Any]] = []
-    query_strings: list[str] = []
+    query_strings: list[str] = [spec["query"] for spec in specs]
 
-    for spec in specs:
+    from openrole.config import get_settings
+    from openrole.util.parallel import parallel_map
+
+    # Queries are independent: run them concurrently (was 4-6 sequential round
+    # trips per contact). Tavily's own LLM "answer" row is unsourced and slow.
+    results = parallel_map(
+        lambda spec: search_web(
+            spec["query"],
+            max_results=_MAX_RESULTS_PER_QUERY,
+            search_depth="basic",
+            include_answer=False,
+        ),
+        specs,
+        max_workers=max(1, int(get_settings().tavily_parallel_requests)),
+        on_error=lambda _spec, _exc: [],
+        thread_name_prefix="tavily-person",
+    )
+    for spec, rows in zip(specs, results):
         query = spec["query"]
-        query_strings.append(query)
-        rows = search_web(query, max_results=_MAX_RESULTS_PER_QUERY, search_depth="basic")
         for row in rows:
             url = (row.get("url") or "").strip()
             key = url.lower() if url else (row.get("title") or "")[:80]
@@ -532,24 +547,27 @@ def _clean_synthesis_output(data: dict[str, Any]) -> dict[str, Any]:
     return cleaned
 
 
-def _synthesize_brief(evidence: dict[str, Any]) -> dict[str, Any] | None:
+def _synthesize_brief(evidence: dict[str, Any], *, job_id: str | None = None) -> dict[str, Any] | None:
+    from openrole.llm.parse import extract_llm_text, parse_json_object
+
     try:
-        model = get_chat_model(research=True, temperature=0.2)
+        # Fact extraction, not writing: no thinking trace needed (the slowest
+        # single call in the Dec 5 live run was this step at default effort).
+        model = get_chat_model(research=True, temperature=0.1, max_tokens=1200, reasoning="none")
     except RuntimeError:
         return None
     try:
         response = model.invoke(
-            [
-                SystemMessage(content=RESEARCH_SYNTHESIS_SYSTEM),
-                HumanMessage(content=json.dumps(evidence)[:120_000]),
-            ]
+            inject_vault_context(
+                [
+                    SystemMessage(content=RESEARCH_SYNTHESIS_SYSTEM),
+                    HumanMessage(content=json.dumps(evidence, ensure_ascii=False)[:24_000]),
+                ],
+                job_id=job_id,
+                query="person research brief",
+            )
         )
-        content = str(response.content).strip()
-        if content.startswith("```"):
-            content = re.sub(r"^```(?:json)?\s*", "", content)
-            content = re.sub(r"\s*```$", "", content)
-        data = json.loads(content)
-        return data if isinstance(data, dict) else None
+        return parse_json_object(extract_llm_text(response), error_label="Research synthesis")
     except Exception:
         return None
 

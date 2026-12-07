@@ -36,6 +36,12 @@ def _api_key() -> str:
 def _request(method: str, path: str, *, json_body: dict[str, Any] | None = None) -> dict[str, Any]:
     headers = {**_HEADERS, "X-Api-Key": _api_key()}
     url = f"{BASE_URL}{path}"
+    try:
+        from openrole.api.usage_tracker import record_api_call
+
+        record_api_call("apollo", detail=f"{method} {path}")
+    except Exception:  # noqa: BLE001
+        pass
     with httpx.Client(timeout=45.0, headers=headers) as client:
         response = client.request(method, url, json=json_body or {})
     if response.status_code == 401:

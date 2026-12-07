@@ -21,6 +21,28 @@ DISCOVERY_SOURCE_LABELS: dict[str, str] = {
 }
 
 
+def is_cmuniverse_only_contact(meta: dict[str, Any] | None) -> bool:
+    """True for leftover PeopleGrove-only rows after CMUniverse was removed."""
+    if not meta:
+        return False
+    from_cmu = bool(
+        meta.get("cmuniverse_search")
+        or meta.get("cmuniverse_id")
+        or meta.get("outreach_channel") == "cmuniverse_message"
+        or meta.get("discovery_source") == "cmuniverse"
+    )
+    if not from_cmu:
+        return False
+    from_other = bool(
+        meta.get("tavily_search")
+        or meta.get("apollo_search")
+        or meta.get("careershift_search")
+        or meta.get("apollo_person_id")
+        or meta.get("careershift_contact_id")
+    )
+    return not from_other
+
+
 def compute_discovery_source(meta: dict[str, Any] | None) -> str:
     """Legacy single label — prefer discovery_source_label for display."""
     if not meta:
@@ -62,6 +84,7 @@ __all__ = [
     "DISCOVERY_SOURCE_LABELS",
     "compute_discovery_source",
     "discovery_source_label",
+    "is_cmuniverse_only_contact",
 ]
 
 

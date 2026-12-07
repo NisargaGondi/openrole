@@ -24,6 +24,7 @@ from openrole.db.session import session_scope
 from openrole.config import get_settings
 from openrole.llm import get_chat_model
 from openrole.tools.candidate_profile import load_candidate_profile
+from openrole.vault.context import inject_vault_context
 
 
 class DraftEvaluation(BaseModel):
@@ -79,7 +80,10 @@ def evaluate_drafts(
     }
     system = build_evaluator_system_prompt(tier=tier)
     response = model.invoke(
-        [SystemMessage(content=system), HumanMessage(content=json.dumps(context)[:50_000])]
+        inject_vault_context(
+            [SystemMessage(content=system), HumanMessage(content=json.dumps(context)[:50_000])],
+            job_id=job.id,
+        )
     )
     data = _parse_json(str(response.content))
     evaluation = DraftEvaluation(

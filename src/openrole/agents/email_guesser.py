@@ -51,6 +51,8 @@ def guess_emails_with_llm(
     company_name: str,
     company_domain: str,
     min_confidence: int = 55,
+    verified_examples: list[dict[str, str]] | None = None,
+    job_id: str | None = None,
 ) -> tuple[list[DiscoveredContact], list[str]]:
     """Fill missing emails in one batched LLM call; tags metadata email_ai_generated."""
     if not contacts or not company_domain or not get_settings().llm_configured:
@@ -77,13 +79,29 @@ def guess_emails_with_llm(
     user = (
         f"Company: {company_name}\n"
         f"company_domain: {company_domain}\n\n"
+    )
+    if verified_examples:
+        user += (
+            "Verified CareerShift emails at this company (MATCH this pattern when possible):\n"
+            f"{json.dumps(verified_examples, ensure_ascii=False)}\n\n"
+        )
+    user += (
         f"People without emails ({len(payload)} total — return all in one JSON list):\n"
         f"{json.dumps(payload, ensure_ascii=False)}"
     )
 
+    from openrole.vault.context import inject_vault_context
+
+    messages = inject_vault_context(
+        [SystemMessage(content=_SYSTEM), HumanMessage(content=user)],
+        job_id=job_id,
+        query=f"{company_name} {company_domain} contact email outreach",
+        agent="outreach",
+    )
+
     warnings: list[str] = []
     try:
-        response = model.invoke([SystemMessage(content=_SYSTEM), HumanMessage(content=user)])
+        response = model.invoke(messages)
         data = _parse_json(str(response.content))
     except Exception as exc:
         return contacts, [f"Email guess skipped: {exc}"]
@@ -107,6 +125,7 @@ def guess_emails_with_llm(
         if not email:
             continue
         contact.email = email
+        contact.metadata_json["email_ai_guess"] = email
         contact.metadata_json["email_ai_generated"] = True
         contact.metadata_json["email_guess_confidence"] = confidence
         contact.metadata_json["email_guess_pattern"] = row.get("pattern")

@@ -1,6 +1,6 @@
 """Tests for person research (Tavily + Apollo → synthesis brief)."""
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import openrole.db.session as db_session
 import pytest

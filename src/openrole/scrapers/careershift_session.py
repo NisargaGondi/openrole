@@ -17,6 +17,7 @@ from openrole.scrapers.careershift_client import (
     _fill_contact_search,
     _page_has_no_results,
     _parse_results_from_dom,
+    _prioritize_parsed_contacts,
     _reset_search_page,
     _skip_detail_enrichment,
     _soft_reset_between_queries,
@@ -43,7 +44,9 @@ class CareerShiftBrowserSession:
 
     async def start(self, *, headless: bool) -> None:
         from patchright.async_api import async_playwright
+        from openrole.scrapers.handshake_client import sanitize_playwright_browsers_path
 
+        sanitize_playwright_browsers_path()
         PROFILE_DIR.mkdir(parents=True, exist_ok=True)
         self._playwright = await async_playwright().start()
         self._context = await self._playwright.chromium.launch_persistent_context(
@@ -148,9 +151,11 @@ async def execute_contact_search_batch(
         await _fill_contact_search(
             page,
             company_name=active_company["name"],
+            contact_name=query.get("contact_name"),
             school_name=query.get("school_name"),
             location=query.get("location"),
             position_keywords=query.get("position_keywords"),
+            skip_company_combobox=bool(query.get("skip_company_combobox")),
         )
         await _wait_for_results(page, company_name=active_company["name"])
 
@@ -160,6 +165,13 @@ async def execute_contact_search_batch(
         parsed = _dedupe_contacts(captured)
         if not parsed:
             parsed = await _parse_results_from_dom(page, max_results=int(query.get("max_results") or 15))
+
+        parsed = _prioritize_parsed_contacts(
+            parsed,
+            contact_name=query.get("contact_name"),
+            company_name=query.get("company_name"),
+            contact_title=query.get("contact_title"),
+        )
 
         max_detail = 0
         if query.get("force_detail"):
@@ -172,6 +184,9 @@ async def execute_contact_search_batch(
                 parsed,
                 max_detail=max_detail,
                 budget=budget,
+                prefer_name=query.get("contact_name"),
+                prefer_company=query.get("company_name"),
+                prefer_title=query.get("contact_title"),
             )
 
         max_results = int(query.get("max_results") or 15)

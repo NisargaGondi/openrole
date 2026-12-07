@@ -5,7 +5,10 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Query
 
 from openrole.api.activity_store import log as act_log
-from openrole.integrations.browser_login import run_careershift_login, run_handshake_login
+from openrole.integrations.browser_login import (
+    run_careershift_login,
+    run_handshake_login,
+)
 from openrole.tools import apollo_client, jobspy_client
 from openrole.scrapers import careershift_client
 

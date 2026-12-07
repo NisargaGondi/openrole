@@ -75,18 +75,33 @@ def discover_people_via_tavily(
     seen_linkedin: set[str] = set()
     merged: list[dict[str, Any]] = []
 
-    for spec in specs:
+    from openrole.config import get_settings
+    from openrole.util.parallel import parallel_map
+
+    def _run_spec(spec: dict[str, str]) -> list[dict[str, Any]]:
         qtype = spec["query_type"]
         query = spec["query"]
-        if on_progress:
-            on_progress(f"Tavily [{qtype}]: searching…")
         profiles = _search_query(query, query_type=qtype)
         if len(profiles) < _MIN_PROFILES_PER_QUERY:
-            if on_progress:
-                on_progress(f"Tavily [{qtype}]: retry with advanced depth")
             advanced = _search_query(query, query_type=qtype, search_depth="advanced")
             profiles = _merge_profile_lists(profiles, advanced)
+        return profiles
 
+    # All query passes are independent; run them concurrently and merge in the
+    # original broad → narrow order so dedupe/ranking behave exactly as before.
+    if on_progress:
+        on_progress(f"Tavily: running {len(specs)} people searches in parallel…")
+    all_profiles = parallel_map(
+        _run_spec,
+        specs,
+        max_workers=max(1, int(get_settings().tavily_parallel_requests)),
+        on_error=lambda _spec, _exc: [],
+        thread_name_prefix="tavily-people",
+    )
+
+    for spec, profiles in zip(specs, all_profiles):
+        qtype = spec["query_type"]
+        query = spec["query"]
         new_count = 0
         for profile in profiles:
             key = profile["linkedin_url"].lower().rstrip("/")
@@ -306,7 +321,8 @@ def _parse_linkedin_profiles(
                 "title": _parse_title_from_result(title, name),
                 "location": _parse_location(content),
                 "linkedin_url": linkedin_url,
-                "snippet": content[:240],
+                "snippet": content[:400],
+                "result_title": title[:200],
                 "tavily_score": row.get("score"),
                 "tavily_query": query,
                 "tavily_query_type": query_type,
@@ -340,11 +356,20 @@ def _to_ranking_person(
         "tavily_query_type": spec.get("query_type") or profile.get("tavily_query_type"),
         "tavily_score": profile.get("tavily_score"),
         "tavily_snippet": profile.get("snippet"),
+        "tavily_result_title": profile.get("result_title"),
     }
 
 
+_LINKEDIN_SUFFIX_RE = re.compile(r"\s*(?:[-|·–—]\s*)?LinkedIn\s*$", re.I)
+
+
+def _strip_linkedin_suffix(title: str) -> str:
+    """'Jane Doe - Software Engineer - LinkedIn' → 'Jane Doe - Software Engineer'."""
+    return _LINKEDIN_SUFFIX_RE.sub("", title.replace("| LinkedIn", "")).strip()
+
+
 def _parse_name(title: str, linkedin_url: str) -> str | None:
-    t = title.replace("| LinkedIn", "").strip()
+    t = _strip_linkedin_suffix(title)
     if " - " in t:
         candidate = t.split(" - ", 1)[0].strip()
         if _looks_like_person_name(candidate):
@@ -362,7 +387,7 @@ def _parse_name(title: str, linkedin_url: str) -> str | None:
 
 
 def _parse_title_from_result(title: str, name: str) -> str | None:
-    t = title.replace("| LinkedIn", "").strip()
+    t = _strip_linkedin_suffix(title)
     name_l = name.lower()
     if " - " in t:
         left, right = t.split(" - ", 1)

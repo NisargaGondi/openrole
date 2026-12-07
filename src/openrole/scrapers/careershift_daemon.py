@@ -7,9 +7,7 @@ import asyncio
 import json
 import os
 import signal
-import sys
 import time
-from pathlib import Path
 from typing import Any
 
 from openrole.scrapers.careershift_ipc import DAEMON_DIR, PID_PATH, SOCKET_PATH
@@ -219,7 +217,7 @@ def status_daemon() -> int:
 
     if not daemon_running():
         print("CareerShift daemon: not running")
-        print(f"  Start: bash scripts/run_careershift_daemon.sh")
+        print("  Start: bash scripts/run_careershift_daemon.sh")
         return 1
     info = ping_daemon()
     print("CareerShift daemon: running")
@@ -233,6 +231,9 @@ def status_daemon() -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from openrole.scrapers.handshake_client import sanitize_playwright_browsers_path
+
+    sanitize_playwright_browsers_path()
     parser = argparse.ArgumentParser(description="CareerShift persistent browser daemon")
     parser.add_argument(
         "action",

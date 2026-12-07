@@ -13,6 +13,7 @@ from openrole.db.models import Job
 from openrole.llm import get_chat_model
 from openrole.schemas.contact import ContactTier, DiscoveredContact
 from openrole.schemas.job_context import JobSearchContext
+from openrole.vault.context import inject_vault_context
 
 _SYSTEM = """You score contacts for outreach about a specific job opening.
 
@@ -32,6 +33,10 @@ Return ONLY valid JSON with one score object per contact in the input list:
     }
   ]
 }
+
+If "profile" (their public LinkedIn text) shows they work somewhere else, are a student,
+or never mentions the company, score 0-15: outreach must go to people who work there.
+A recruiter or talent person who clearly works at the company beats a strong-title stranger.
 
 Scoring guide:
 - 85-100: clear department match (title mentions team/department keywords)
@@ -53,7 +58,8 @@ def score_contacts_with_llm(
     if not contacts or not get_settings().llm_configured:
         return contacts, []
 
-    model = get_chat_model(research=True, temperature=0.1)
+    # Ranking/classification: no thinking trace needed.
+    model = get_chat_model(research=True, temperature=0.0, reasoning="none", max_tokens=3000)
     payload = [
         {
             "full_name": c.full_name,
@@ -61,10 +67,11 @@ def score_contacts_with_llm(
             "tier": c.tier.name if hasattr(c.tier, "name") else str(c.tier),
             "location": c.location,
             "current_relevance": c.relevance_score,
+            "profile": str((c.metadata_json or {}).get("search_evidence") or "")[:280],
         }
         for c in contacts
     ]
-    user = (
+    header = (
         f"Company: {company_name}\n"
         f"Job title: {job.title}\n"
         f"Department: {search_context.department_name or job.department}\n"
@@ -72,19 +79,43 @@ def score_contacts_with_llm(
         f"Job locations: {search_context.office_locations}\n\n"
     )
     if linkedin_hints:
-        user += f"LinkedIn search hints (titles seen on public profiles):\n{linkedin_hints}\n\n"
-    user += (
-        f"Contacts ({len(payload)} total — score every person in one JSON list):\n"
-        f"{json.dumps(payload, ensure_ascii=False)}"
-    )
+        header += f"LinkedIn search hints (titles seen on public profiles):\n{linkedin_hints}\n\n"
+
+    # Score in chunks of 10, concurrently. One call for ~40 contacts produced
+    # ~2.4k output tokens and took ~45 s, the slowest step of validation.
+    from openrole.util.parallel import parallel_map
+
+    chunks = [payload[i : i + 10] for i in range(0, len(payload), 10)]
+
+    def _score_chunk(chunk: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        user = header + (
+            f"Contacts ({len(chunk)} total, score every person in one JSON list):\n"
+            f"{json.dumps(chunk, ensure_ascii=False)}"
+        )
+        response = model.invoke(
+            inject_vault_context(
+                [SystemMessage(content=_SYSTEM), HumanMessage(content=user)],
+                job_id=job.id,
+                query=f"contact relevance {job.title}",
+            )
+        )
+        return list(_parse_json(str(response.content)).get("scores") or [])
 
     try:
-        response = model.invoke([SystemMessage(content=_SYSTEM), HumanMessage(content=user)])
-        data = _parse_json(str(response.content))
+        chunk_scores = parallel_map(
+            _score_chunk,
+            chunks,
+            max_workers=max(1, len(chunks)),
+            on_error=lambda _chunk, _exc: [],
+            thread_name_prefix="contact-score",
+        )
     except Exception as exc:
         return contacts, [f"LLM contact scoring skipped: {exc}"]
+    all_rows = [row for rows in chunk_scores for row in rows if isinstance(row, dict)]
+    if not all_rows:
+        return contacts, ["LLM contact scoring returned nothing; kept heuristic ranking."]
 
-    scores = {row.get("full_name", "").lower(): row for row in data.get("scores") or []}
+    scores = {str(row.get("full_name") or "").lower(): row for row in all_rows}
     warnings: list[str] = []
     kept: list[DiscoveredContact] = []
 
@@ -111,9 +142,10 @@ def score_contacts_with_llm(
                 f"LLM low score for {contact.full_name}: {row.get('rationale', 'low relevance')}"
             )
 
-        contact.relevance_score = int(contact.relevance_score * 0.55 + llm_score * 4.5)
+        # Nudge only — do not let LLM scores reshuffle the whole list every run.
+        contact.relevance_score = int(contact.relevance_score + (llm_score - 50) * 0.35)
         if in_dept:
-            contact.relevance_score += 80
+            contact.relevance_score += 25
         kept.append(contact)
 
     return kept, warnings

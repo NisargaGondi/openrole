@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from openrole.agents.employment_verify import EXCLUDED_EMPLOYMENT
+
 import re
 from dataclasses import asdict
 from typing import Any
@@ -13,9 +15,11 @@ from openrole.agents.tavily_people_discovery import discover_people_via_tavily, 
 from openrole.tools.web_search import is_configured as tavily_is_configured
 from openrole.agents.contact_quota import (
     MIN_CONTACTS,
+    contact_identity,
     select_contacts_by_quota,
     tier_quota_counts,
 )
+from openrole.agents.employment_verify import verify_contacts_still_employed
 from openrole.agents.contact_relevance import score_contacts_with_llm
 from openrole.agents.email_guesser import guess_emails_with_llm
 from openrole.agents.contact_validation import build_location_target, validate_contacts, backfill_location_contacts
@@ -23,7 +27,7 @@ from openrole.agents.job_context import build_job_search_context
 from openrole.agents.outreach_prompts import is_leadership_tier
 from openrole.config import get_settings
 from openrole.db.models import Company, Contact, Job
-from openrole.db.repository import save_discovered_contacts
+from openrole.db.repository import list_contacts_for_job, save_discovered_contacts
 from openrole.db.session import session_scope
 from openrole.schemas.contact import ContactTier, DiscoveredContact, compute_discovery_source
 from openrole.schemas.job_context import JobSearchContext
@@ -148,7 +152,25 @@ def rank_people_candidates(
             parts.append("CareerShift")
         if settings.apollo_enabled and apollo_client.is_configured():
             parts.append("Apollo")
-        _log(f"Starting people discovery ({' → '.join(parts)})")
+        _log(f"Starting people discovery ({' + '.join(parts)} in parallel)")
+        # CareerShift is a slow browser search (30-60 s) that never depended on
+        # the Tavily results: start it now and collect it after Tavily/Apollo.
+        cs_future = None
+        cs_pool = None
+        if include_careershift:
+            import contextvars
+            from concurrent.futures import ThreadPoolExecutor
+
+            _log("CareerShift: browser search started in the background")
+            cs_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="careershift")
+            cs_future = cs_pool.submit(
+                contextvars.copy_context().run,
+                _collect_people_careershift,
+                normalize_company_search_name(company.name),
+                location_target,
+                search_context=search_context,
+                company_domain=domain or None,
+            )
         tavily_people, tavily_warnings = discover_people_via_tavily(
             company_name=company.name,
             job=job,
@@ -183,24 +205,25 @@ def rank_people_candidates(
             extra_warnings.append("Apollo not configured — using Tavily only.")
             _log("Apollo not configured — Tavily only")
 
-        if include_careershift:
-            _log("CareerShift: browser search (slow — opt-in only)")
-            cs_people, cs_warnings = _collect_people_careershift(
-                normalize_company_search_name(company.name),
-                location_target,
-                search_context=search_context,
-                company_domain=domain or None,
-            )
+        if cs_future is not None:
+            try:
+                cs_people, cs_warnings = cs_future.result()
+            except Exception as exc:  # noqa: BLE001
+                cs_people, cs_warnings = [], [f"CareerShift: {type(exc).__name__}: {exc}"]
+            finally:
+                if cs_pool is not None:
+                    cs_pool.shutdown(wait=False)
             raw.extend(cs_people)
             extra_warnings.extend(cs_warnings)
+            for warning in cs_warnings:
+                _log(warning)
             _log(f"CareerShift finished — {len(cs_people)} profile(s)")
         else:
             _log("CareerShift skipped (CAREERSHIFT_PEOPLE_PIPELINE=false)")
 
         if not raw:
-            raise PeopleDiscoveryError(
-                "No people sources returned results. Set TAVILY_API_KEY and/or APOLLO_API_KEY."
-            )
+            detail = " ".join(extra_warnings)
+            raise PeopleDiscoveryError(f"No people sources returned results for this role. {detail}".strip())
 
         ranked = _rank_contacts(
             raw,
@@ -321,13 +344,56 @@ def validate_and_finalize_contacts(
         sample = validation.get("rejected_sample") or []
         _log(f"Filtered out {rejected_n} contact(s)" + (f" — e.g. {sample[0][:90]}" if sample else ""))
 
-    if guess_emails and company_domain and company_name and final:
+    # Guess on the domain mail actually goes to (notion.so has no mail server;
+    # staff are on makenotion.com). No deliverable domain: no guessed emails.
+    mail_domain = company_domain
+    if guess_emails and company_domain and company_name and final and job and job.company_id:
+        from openrole.db.models import Company
+        from openrole.db.session import session_scope
+        from openrole.tools.mail_domain import company_mail_domain
+
+        try:
+            with session_scope() as session:
+                company_row = session.get(Company, job.company_id)
+                if company_row is not None:
+                    mail_domain = company_mail_domain(session, company_row)
+                    session.commit()
+        except Exception as exc:  # noqa: BLE001
+            _log(f"Mail domain check failed ({exc}); guessing on {company_domain}")
+            mail_domain = company_domain
+        if not mail_domain:
+            warnings.append(
+                f"{company_domain} does not receive mail and no other mail domain was confirmed: "
+                "no guessed emails (LinkedIn only)."
+            )
+            _log(f"{company_domain} has no mail server; skipping email guesses")
+        elif mail_domain != company_domain:
+            _log(f"Employee mail goes to {mail_domain}, not {company_domain}")
+
+    if guess_emails and mail_domain and company_name and final:
+        company_domain_for_mail = mail_domain
         missing = sum(1 for c in final if not c.email)
         _log(f"AI email guessing for {missing} filtered contact(s) (one batched call)…")
+        verified_examples: list[dict[str, str]] = []
+        if job and job.company_id:
+            from openrole.db.repository import list_careershift_email_examples
+            from openrole.db.session import session_scope
+
+            with session_scope() as session:
+                verified_examples = list_careershift_email_examples(
+                    session,
+                    company_id=job.company_id,
+                    company_domain=company_domain_for_mail,
+                )
+            if verified_examples:
+                _log(
+                    f"Using {len(verified_examples)} verified CareerShift email pattern(s) at {company_name}"
+                )
         final, guess_warnings = guess_emails_with_llm(
             final,
             company_name=company_name,
-            company_domain=company_domain,
+            company_domain=company_domain_for_mail,
+            verified_examples=verified_examples or None,
         )
         if guess_warnings:
             _refresh_contact_reasons(
@@ -359,8 +425,47 @@ def validate_and_finalize_contacts(
             warnings.append(f"Apollo quota supplement: added {len(extra)} contact(s).")
             _log(f"Quota supplement: +{len(extra)} contact(s)")
 
-    final.sort(key=_sort_key, reverse=True)
-    final = select_contacts_by_quota(final)
+    pinned = _pinned_contacts_for_job(job)
+    if pinned:
+        known = {contact_identity(c) for c in final}
+        added = 0
+        for prior in pinned:
+            if contact_identity(prior) not in known:
+                final.append(prior)
+                known.add(contact_identity(prior))
+                added += 1
+        _log(
+            f"Pinning {len(pinned)} contact(s) from the last people run"
+            + (f" ({added} not in this search)" if added else "")
+        )
+
+    if company_name and final:
+        _log(f"Verifying current employer for alumni hits at {company_name}…")
+        final, emp_warnings = verify_contacts_still_employed(
+            final,
+            company_name=company_name,
+            on_progress=_log,
+        )
+        warnings.extend(emp_warnings)
+        departed_n = sum(
+            1
+            for c in final
+            if (c.metadata_json or {}).get("employment_status") in EXCLUDED_EMPLOYMENT
+        )
+        if departed_n:
+            _log(f"Employment check: {departed_n} not confirmed at {company_name} — excluded from outreach")
+
+    counts_before = tier_quota_counts(final)
+    final = select_contacts_by_quota(final, pinned=pinned)
+    counts = tier_quota_counts(final)
+    _log(
+        "Quota "
+        f"eng {counts.get('TEAM_ENGINEER', 0)}/{counts_before.get('TEAM_ENGINEER', 0)} · "
+        f"exec {counts.get('EXECUTIVE', 0)} · "
+        f"mgr/HR {counts.get('MANAGER_HR', 0)} · "
+        f"alumni {counts.get('CMU_ALUMNI', 0)}"
+        + (f" · pinned {sum(1 for c in final if (c.metadata_json or {}).get('pinned_from_prior_run'))}" if pinned else "")
+    )
     for idx, contact in enumerate(final, start=1):
         contact.priority_rank = idx
 
@@ -374,6 +479,42 @@ def validate_and_finalize_contacts(
 
     _log(f"Validation complete — {len(final)} contact(s) ready to save")
     return final, validation, warnings
+
+
+def _pinned_contacts_for_job(job: Job | None) -> list[DiscoveredContact]:
+    """Keep last-run contacts so re-fetch fills quota gaps instead of reshuffling."""
+    if job is None or not job.company_id or not job.id:
+        return []
+    with session_scope() as session:
+        rows = list_contacts_for_job(
+            session,
+            company_id=job.company_id,
+            source_job_id=job.id,
+        )
+        return [_discovered_from_db(row) for row in rows]
+
+
+def _discovered_from_db(row: Contact) -> DiscoveredContact:
+    meta = dict(row.metadata_json or {})
+    tier_name = meta.get("tier")
+    try:
+        tier = ContactTier[str(tier_name)] if tier_name else ContactTier.OTHER
+    except KeyError:
+        tier = ContactTier.OTHER
+    return DiscoveredContact(
+        full_name=row.full_name,
+        title=row.title,
+        email=row.email,
+        linkedin_url=row.linkedin_url,
+        location=row.location,
+        apollo_person_id=meta.get("apollo_person_id"),
+        tier=tier,
+        priority_rank=row.priority_rank or 99,
+        priority_reason=row.priority_reason or "",
+        relevance_score=int(meta.get("relevance_score") or 0),
+        is_cmu_alumni=bool(meta.get("is_cmu_alumni")),
+        metadata_json={**meta, "pinned_from_prior_run": True},
+    )
 
 
 def _refresh_contact_reasons(
@@ -611,7 +752,7 @@ def _collect_people_careershift(
     """CareerShift contact search passes (requires local login session)."""
     warnings: list[str] = []
     if not careershift_client.is_ready():
-        return [], warnings
+        return [], ["CareerShift unavailable. Check the browser and login profile in Settings."]
 
     location = _careershift_location_string(location_target)
     queries: list[dict[str, Any]] = []
@@ -638,7 +779,10 @@ def _collect_people_careershift(
 
     merged: list[dict[str, Any]] = []
     try:
-        merged = careershift_client.search_contacts_batch(queries)
+        from openrole.scrapers.daemon_manager import managed_daemons
+
+        with managed_daemons("careershift"):
+            merged = careershift_client.search_contacts_batch(queries)
     except careershift_client.CareerShiftNotConfiguredError:
         return [], warnings
     except careershift_client.CareerShiftSessionError as exc:
@@ -962,6 +1106,13 @@ def _rank_contacts(
         if is_tavily:
             meta["tavily_query_type"] = raw.get("tavily_query_type")
             meta["tavily_query"] = raw.get("tavily_query")
+            # The LinkedIn result's own text (page title + headline/current role):
+            # the only evidence of where this person works.
+            evidence = " | ".join(
+                str(part) for part in (raw.get("tavily_result_title"), raw.get("tavily_snippet")) if part
+            )
+            if evidence:
+                meta["search_evidence"] = evidence[:600]
         if is_apollo and fields.get("apollo_person_id"):
             meta["apollo_person_id"] = fields.get("apollo_person_id")
         meta["discovery_source"] = compute_discovery_source(meta)

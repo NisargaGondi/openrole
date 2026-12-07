@@ -23,9 +23,12 @@ def on_demand_enabled() -> bool:
 
 def _spawn_careershift_daemon() -> None:
     from openrole.scrapers.careershift_ipc import DAEMON_DIR
+    from openrole.scrapers.handshake_client import sanitize_playwright_browsers_path
 
+    sanitize_playwright_browsers_path()
     DAEMON_DIR.mkdir(parents=True, exist_ok=True)
     env = os.environ.copy()
+    env.pop("PLAYWRIGHT_BROWSERS_PATH", None)
     env.setdefault("CAREERSHIFT_DAEMON_IDLE_TIMEOUT_S", "0")
     subprocess.Popen(
         [sys.executable, "-m", "openrole.scrapers.careershift_daemon", "run"],
