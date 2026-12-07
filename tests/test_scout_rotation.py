@@ -52,6 +52,17 @@ def test_dedupe_by_domain_prefers_tier():
     assert out[0].name == "Anthropic"
 
 
+def test_rotation_prefers_startup_priority_over_fortune():
+    startup = _company("Decagon", tier="startup")
+    startup.metadata_json["priority"] = 0
+    fortune = _company("Alphabet", tier="fortune")
+    fortune.metadata_json["priority"] = 2
+    picked, _, _ = select_companies_for_ats_scout(
+        [fortune, startup], max_per_run=1, min_hours_between=48
+    )
+    assert picked[0].name == "Decagon"
+
+
 def test_rotation_skips_recently_scouted():
     companies = [_company("A", hours_ago=1), _company("B", hours_ago=100)]
     picked, skipped, stale = select_companies_for_ats_scout(
@@ -73,6 +84,22 @@ def test_rotation_stale_fallback_when_all_on_cooldown():
     assert len(picked) == 2
     assert picked[0].name == "C"
     assert picked[1].name == "B"
+
+
+def test_group_filter_keeps_startups_only():
+    startup = _company("Decagon", tier="startup")
+    startup.metadata_json = {**startup.metadata_json, "group": "forbes_30u30", "priority": 0}
+    fortune = _company("Alphabet", tier="fortune")
+    fortune.metadata_json = {**fortune.metadata_json, "group": "fortune", "priority": 2}
+    picked, skipped, stale = select_companies_for_ats_scout(
+        [fortune, startup],
+        max_per_run=10,
+        min_hours_between=0,
+        groups={"forbes_30u30", "startup"},
+    )
+    assert skipped == 0
+    assert stale is False
+    assert [c.name for c in picked] == ["Decagon"]
 
 
 def test_tavily_rotation_uses_scout_targets_only():

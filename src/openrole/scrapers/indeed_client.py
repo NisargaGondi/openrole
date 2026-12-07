@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import re
-from html import unescape
 from typing import Any
 from urllib.parse import urlparse
 
@@ -58,6 +57,8 @@ def fetch_indeed_by_job_key(
         description = str(description)
 
     locations = _locations_from_posting(posting)
+    from openrole.tools.posting_dates import posted_at_from_mapping
+
     return ParsedJob(
         title=title,
         company_name=company or "Unknown company",
@@ -69,6 +70,7 @@ def fetch_indeed_by_job_key(
         source_platform=JobPlatform.INDEED.value,
         apply_url=canonical_url,
         external_id=job_key,
+        posted_at=posted_at_from_mapping(posting),
         raw_payload=json_safe_dict(
             {
                 "indeed_fetch": "mobile_viewjob",

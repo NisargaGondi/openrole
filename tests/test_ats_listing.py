@@ -14,6 +14,7 @@ def test_list_greenhouse_jobs(mock_get):
                 "title": "Engineer",
                 "absolute_url": "https://boards.greenhouse.io/acme/jobs/1",
                 "content": "<p>Build things</p>",
+                "location": {"name": "Toronto, Canada"},
                 "locations": [{"name": "Remote"}],
             }
         ]
@@ -21,4 +22,5 @@ def test_list_greenhouse_jobs(mock_get):
     jobs = list_greenhouse_jobs("acme")
     assert len(jobs) == 1
     assert jobs[0]["title"] == "Engineer"
+    assert jobs[0]["locations"] == ["Toronto, Canada", "Remote"]
     assert "Build things" in jobs[0]["content"]

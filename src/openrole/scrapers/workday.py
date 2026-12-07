@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import re
 from html import unescape
-from typing import Any
 from urllib.parse import urlparse
 
 import httpx
@@ -43,6 +42,8 @@ def fetch_from_workday(info: JobUrlInfo) -> ParsedJob:
     location = posting.get("location") or posting.get("jobRequisitionLocation")
     locations = [str(location)] if location else []
 
+    from openrole.tools.posting_dates import posted_at_from_mapping
+
     return ParsedJob(
         title=posting.get("title") or "Unknown role",
         company_name=org.get("name") or _title_from_tenant(tenant),
@@ -54,6 +55,7 @@ def fetch_from_workday(info: JobUrlInfo) -> ParsedJob:
         source_platform="workday",
         apply_url=posting.get("externalUrl") or info.url,
         external_id=str(posting.get("jobPostingId") or posting.get("jobReqId") or ""),
+        posted_at=posted_at_from_mapping(posting),
         raw_payload={"jobPostingInfo": posting, "hiringOrganization": org},
     )
 

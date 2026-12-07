@@ -43,7 +43,6 @@ def parse_job_locations(locations: list[str] | None) -> JobLocationTarget:
         apollo_locs.append("United States")
 
     for loc in raw:
-        loc_l = loc.lower()
         city, state = _split_city_state(loc)
         if city:
             cities.append(city)

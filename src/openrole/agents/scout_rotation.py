@@ -7,8 +7,19 @@ from typing import Any
 
 from openrole.db.models import Company
 
-_TIER_ORDER = {"ambitious": 0, "moderate": 1, "safe": 2}
-_JUNK_COMPANY_NAMES = frozenset({"acme", "acme corp", "acme ai", "example", "test co"})
+# Lower sorts first. startup/fortune/extra are the current list.
+# ambitious/moderate/safe stay so older rows still rotate until re-seeded.
+_TIER_ORDER = {
+    "startup": 0,
+    "ambitious": 0,
+    "fortune": 1,
+    "moderate": 1,
+    "extra": 2,
+    "safe": 2,
+}
+_JUNK_COMPANY_NAMES = frozenset(
+    {"acme", "acme corp", "acme ai", "example", "test co", "testco", "test company"}
+)
 
 
 def company_has_ats_metadata(meta: dict[str, Any] | None) -> bool:
@@ -57,19 +68,28 @@ def dedupe_companies(companies: list[Company]) -> list[Company]:
     return out
 
 
+def scout_priority(company: Company) -> int:
+    """Rotation order: Forbes-style startups, other startups, Fortune, extras."""
+    meta = company.metadata_json or {}
+    raw = meta.get("priority")
+    if raw is not None:
+        try:
+            return int(raw)
+        except (TypeError, ValueError):
+            pass
+    return _TIER_ORDER.get(str(meta.get("tier") or "").lower(), 9)
+
+
 def _company_rank(company: Company) -> tuple[int, int, str]:
     meta = company.metadata_json or {}
-    tier = _TIER_ORDER.get(str(meta.get("tier") or "").lower(), 9)
     has_token = 0 if company_has_ats_metadata(meta) else 1
-    return (tier, has_token, company.name.lower())
+    return (scout_priority(company), has_token, company.name.lower())
 
 
 def _company_sort_key(company: Company) -> tuple[int, int, str]:
-    meta = company.metadata_json or {}
-    tier = _TIER_ORDER.get(str(meta.get("tier") or "").lower(), 9)
     last = _last_scouted_ts(company) or _last_tavily_scouted_ts(company)
     never = 0 if last is None else 1
-    return (never, tier, company.name.lower())
+    return (never, scout_priority(company), company.name.lower())
 
 
 def _last_scouted_ts(company: Company) -> float | None:
@@ -82,15 +102,34 @@ def _last_scouted_ts(company: Company) -> float | None:
         return None
 
 
+def filter_companies_by_group(
+    companies: list[Company],
+    groups: set[str] | frozenset[str] | None,
+) -> list[Company]:
+    """Keep companies whose scout metadata ``group`` is in ``groups``."""
+    if not groups:
+        return companies
+    wanted = {g.strip() for g in groups if g and str(g).strip()}
+    if not wanted:
+        return companies
+    out: list[Company] = []
+    for company in companies:
+        group = str((company.metadata_json or {}).get("group") or "").strip()
+        if group in wanted:
+            out.append(company)
+    return out
+
+
 def select_companies_for_ats_scout(
     companies: list[Company],
     *,
     max_per_run: int,
     min_hours_between: float,
+    groups: set[str] | frozenset[str] | None = None,
 ) -> tuple[list[Company], int, bool]:
     """Pick scout-target companies for direct ATS API board scans."""
     return _select_rotated(
-        dedupe_companies(companies),
+        filter_companies_by_group(dedupe_companies(companies), groups),
         max_per_run=max_per_run,
         min_hours_between=min_hours_between,
         last_ts_fn=_last_scouted_ts,
@@ -103,10 +142,11 @@ def select_companies_for_tavily_scout(
     *,
     max_per_run: int,
     min_hours_between: float,
+    groups: set[str] | frozenset[str] | None = None,
 ) -> tuple[list[Company], int, bool]:
     """Pick scout-target companies for Tavily ATS/careers searches."""
     return _select_rotated(
-        dedupe_companies(companies),
+        filter_companies_by_group(dedupe_companies(companies), groups),
         max_per_run=max_per_run,
         min_hours_between=min_hours_between,
         last_ts_fn=_last_tavily_scouted_ts,

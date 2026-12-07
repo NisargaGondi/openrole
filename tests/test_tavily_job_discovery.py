@@ -48,6 +48,25 @@ def test_build_tavily_job_query_specs_includes_ats_and_company():
     assert any("anthropic.com" in s["query"] for s in specs)
 
 
+def test_company_only_skips_broad_boards_and_uses_every_term():
+    companies = [
+        Company(
+            name="Decagon",
+            domain="decagon.ai",
+            metadata_json={"tier": "startup", "group": "forbes_30u30"},
+        )
+    ]
+    specs = build_tavily_job_query_specs(
+        search_terms=["software engineer", "security engineer"],
+        companies=companies,
+        max_companies=5,
+        company_only=True,
+    )
+    assert specs
+    assert {s["query_type"] for s in specs} == {"company_ats"}
+    assert len(specs) == 2
+
+
 def test_enrich_job_url_snippet_fallback():
     parsed = enrich_job_url(
         "https://careers.example.com/jobs/ml-engineer",

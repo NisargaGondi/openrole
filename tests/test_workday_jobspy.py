@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 import pytest
 
-from openrole.agents.job_ingestion import JobIngestionError, ingest_job
+from openrole.agents.job_ingestion import ingest_job
 from openrole.scrapers.url_detect import JobPlatform, detect_job_url
 from openrole.scrapers.workday import WorkdayParseError, _parse_workday_url
 from openrole.tools import jobspy_client

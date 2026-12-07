@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 from openrole.agents.job_ingestion import enrich_parsed_job_with_llm, enrich_parsed_jobs_batch_with_llm
@@ -56,18 +55,13 @@ def refetch_scout_job(parsed: ParsedJob) -> ParsedJob:
         return parsed
 
     meta = dict(parsed.raw_payload or {})
-    candidates: list[tuple[str, str]] = []
 
-    from openrole.tools.web_search import extract_url, is_configured
-
-    if is_configured():
-        for depth in ("advanced", "basic"):
-            extracted = extract_url(url, extract_depth=depth, query=_EXTRACT_QUERY)
-            if not extracted:
-                continue
-            text = str(extracted.get("raw_content") or "").strip()
-            if text and not is_low_quality_job_description(text):
-                candidates.append((text, f"tavily_{depth}"))
+    # Cheapest source first, stop at the first clean description. This used to
+    # pay for two Tavily extracts (advanced first) before trying the free direct
+    # fetch, then keep whichever text was longest, which favored whole-page junk.
+    def _accept(text: str, source: str) -> ParsedJob:
+        meta["scout_refetch"] = {"source": source, "chars": len(text)}
+        return parsed.model_copy(update={"description": text[:120_000], "raw_payload": meta})
 
     try:
         from openrole.scrapers.universal import UniversalScrapeError, fetch_from_url
@@ -76,21 +70,23 @@ def refetch_scout_job(parsed: ParsedJob) -> ParsedJob:
         fresh_text = (fresh.description or "").strip()
         fetch_src = (fresh.raw_payload or {}).get("universal_fetch", {}).get("source", "universal")
         if fresh_text and not is_low_quality_job_description(fresh_text):
-            candidates.append((fresh_text, str(fetch_src)))
+            return _accept(fresh_text, str(fetch_src))
     except UniversalScrapeError:
         pass
+    except Exception:  # noqa: BLE001 — one bad page must not sink the batch
+        pass
 
-    if not candidates:
-        return parsed
+    from openrole.tools.web_search import extract_url, is_configured
 
-    text, source = max(candidates, key=lambda item: len(item[0]))
-    meta["scout_refetch"] = {"source": source, "chars": len(text)}
-    return parsed.model_copy(
-        update={
-            "description": text[:120_000],
-            "raw_payload": meta,
-        }
-    )
+    if is_configured():
+        for depth in ("basic", "advanced"):
+            extracted = extract_url(url, extract_depth=depth, query=_EXTRACT_QUERY)
+            if not extracted:
+                continue
+            text = str(extracted.get("raw_content") or "").strip()
+            if text and not is_low_quality_job_description(text):
+                return _accept(text, f"tavily_{depth}")
+    return parsed
 
 
 def refetch_if_needed(parsed: ParsedJob) -> tuple[ParsedJob, list[str]]:
@@ -151,8 +147,17 @@ def batch_prepare_scout_jobs(
             refetched.append(parsed)
             refetch_warnings.append(warnings)
     else:
-        with ThreadPoolExecutor(max_workers=refetch_workers) as pool:
-            pairs = list(pool.map(refetch_if_needed, [item.parsed for item in pending]))
+        from openrole.util.parallel import parallel_map
+
+        # One failing fetch used to re-raise out of pool.map and drop LLM
+        # enrichment for the whole batch; failures now stay per posting.
+        pairs = parallel_map(
+            refetch_if_needed,
+            [item.parsed for item in pending],
+            max_workers=refetch_workers,
+            on_error=lambda parsed, exc: (parsed, [f"refetch failed: {exc}"]),
+            thread_name_prefix="scout-refetch",
+        )
         refetched = [parsed for parsed, _ in pairs]
         refetch_warnings = [warnings for _, warnings in pairs]
 
@@ -181,6 +186,7 @@ def batch_prepare_scout_jobs(
             batch_size=size,
             max_workers=llm_workers,
             log_activity=False,
+            on_progress=on_progress,
         )
         llm_jobs = sum(
             1

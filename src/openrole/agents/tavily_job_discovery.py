@@ -1,6 +1,8 @@
 """Discover job postings via Tavily web search (Greenhouse, Lever, Ashby, Workday, careers sites).
 
-Query templates (no LLM — sent directly to Tavily Search API):
+Query templates (no LLM — sent directly to Tavily Search API).
+The search call also sets Tavily ``days`` from ``scout_max_age_days`` so the
+index window matches the stale-date gate. Undated non-ATS hits are dropped later.
 
   ats_boards:
     "{term}" site:boards.greenhouse.io OR site:jobs.lever.co OR site:jobs.ashbyhq.com OR site:myworkdayjobs.com
@@ -25,6 +27,13 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
 
+from openrole.agents.scout_intelligence import (
+    canonical_job_key,
+    is_job_aggregator_url,
+    prefer_canonical_job_url,
+    tavily_aggregator_exclusions,
+)
+from openrole.agents.scout_merge import normalize_job_url
 from openrole.config import Settings, get_settings
 from openrole.db.models import Company
 from openrole.schemas.job import ParsedJob
@@ -35,17 +44,25 @@ _MIN_RESULTS_RETRY = 2
 _MAX_RESULTS_PER_QUERY = 10
 
 # Documented templates for Settings / debugging (placeholders in braces).
+# ``{exclusions}`` is filled with ``-site:`` operators to drop aggregator mirrors.
 TAVILY_JOB_QUERY_TEMPLATES: dict[str, str] = {
     "ats_boards": (
         '"{term}" (site:boards.greenhouse.io OR site:jobs.lever.co OR '
-        "site:jobs.ashbyhq.com OR site:myworkdayjobs.com) jobs United States"
+        "site:jobs.ashbyhq.com OR site:myworkdayjobs.com) "
+        '"United States" {exclusions}'
     ),
-    "greenhouse_board": 'site:boards.greenhouse.io/{token} "{term}"',
+    "greenhouse_board": 'site:boards.greenhouse.io/{token} "{term}" {exclusions}',
     "company_ats": (
-        '"{company}" "{term}" (greenhouse OR lever OR ashby OR workday OR careers) jobs'
+        '"{company}" "{term}" (site:boards.greenhouse.io OR site:jobs.lever.co OR '
+        "site:jobs.ashbyhq.com OR site:myworkdayjobs.com OR site:careers.{domain}) "
+        "{exclusions}"
     ),
-    "company_domain": 'site:{domain} "{term}" engineer jobs',
-    "company_careers": '"{company}" careers "{term}" job opening United States',
+    "company_domain": 'site:{domain} "{term}" (jobs OR careers) {exclusions}',
+    "company_careers": (
+        '"{company}" "{term}" (site:boards.greenhouse.io OR site:jobs.lever.co OR '
+        "site:jobs.ashbyhq.com OR site:myworkdayjobs.com OR site:careers.{domain}) "
+        "{exclusions}"
+    ),
 }
 
 _JOB_URL_RES: list[tuple[re.Pattern[str], str]] = [
@@ -138,6 +155,7 @@ def discover_jobs_via_tavily(
     max_total_hits: int | None = None,
     max_results_per_query: int | None = None,
     compact_queries: bool = False,
+    company_only: bool = False,
     on_progress: Any = None,
 ) -> tuple[list[TavilyJobHit], list[str]]:
     """Run multi-pass Tavily job discovery across ATS boards and target companies."""
@@ -157,12 +175,14 @@ def discover_jobs_via_tavily(
         companies=companies or [],
         max_companies=max_companies or settings.scout_tavily_companies_per_run,
         compact=compact_queries,
+        company_only=company_only,
     )
     if not specs:
         warnings.append("Tavily job discovery: no queries built.")
         return [], warnings
 
     seen_urls: set[str] = set()
+    seen_canonical: set[str] = set()
     hits: list[TavilyJobHit] = []
     hit_cap = max_total_hits if max_total_hits is not None else 10_000
     per_query = max_results_per_query or _MAX_RESULTS_PER_QUERY
@@ -194,13 +214,19 @@ def discover_jobs_via_tavily(
                 key = _normalize_job_url(candidate.url)
                 if not key or key in seen_urls:
                     continue
-                seen_urls.add(key)
-                parsed = lightweight_job_from_candidate(
+                parsed_preview = lightweight_job_from_candidate(
                     candidate,
                     company_hint=spec.get("company") or candidate.company_hint,
                 )
-                if parsed is None or not (parsed.title or "").strip():
+                if parsed_preview is None or not (parsed_preview.title or "").strip():
                     continue
+                canon = canonical_job_key(candidate.url)
+                if canon and canon in seen_canonical:
+                    continue
+                seen_urls.add(key)
+                if canon:
+                    seen_canonical.add(canon)
+                parsed = parsed_preview
                 if _looks_like_board_home(parsed.source_url or ""):
                     continue
                 hits.append(
@@ -234,10 +260,12 @@ def build_tavily_job_query_specs(
     companies: list[Company],
     max_companies: int,
     compact: bool = False,
+    company_only: bool = False,
 ) -> list[dict[str, str]]:
     """Build ordered Tavily job search specs (broad ATS → per-company)."""
     specs: list[dict[str, str]] = []
     seen_queries: set[str] = set()
+    exclusions = tavily_aggregator_exclusions()
 
     def add(query_type: str, query: str, **extra: str) -> None:
         q = " ".join(query.split())
@@ -246,18 +274,28 @@ def build_tavily_job_query_specs(
         seen_queries.add(q)
         specs.append({"query_type": query_type, "query": q, **extra})
 
-    term_limit = 2 if compact else 6
-    for term in search_terms[:term_limit]:
-        add(
-            "ats_boards",
-            TAVILY_JOB_QUERY_TEMPLATES["ats_boards"].format(term=term),
-            search_term=term,
+    def fmt(template_key: str, **kwargs: str) -> str:
+        return TAVILY_JOB_QUERY_TEMPLATES[template_key].format(
+            exclusions=exclusions,
+            **kwargs,
         )
 
+    term_limit = 2 if compact else 6
+    if not company_only:
+        for term in search_terms[:term_limit]:
+            add(
+                "ats_boards",
+                fmt("ats_boards", term=term),
+                search_term=term,
+            )
+
     company_specs = _pick_companies_for_tavily(companies, max_companies=max_companies)
-    primary_term = search_terms[0]
-    secondary_term = search_terms[1] if len(search_terms) > 1 else primary_term
-    company_terms = (primary_term,) if compact else (primary_term, secondary_term)
+    if company_only:
+        company_terms = tuple(search_terms)
+    else:
+        primary_term = search_terms[0]
+        secondary_term = search_terms[1] if len(search_terms) > 1 else primary_term
+        company_terms = (primary_term,) if compact else (primary_term, secondary_term)
 
     for company in company_specs:
         name = (company.name or "").strip()
@@ -266,34 +304,37 @@ def build_tavily_job_query_specs(
         if not name:
             continue
         gh_token = meta.get("greenhouse_token") or meta.get("greenhouse_board")
-        if gh_token:
+        if gh_token and not company_only:
             for term in company_terms:
                 add(
                     "greenhouse_board",
-                    TAVILY_JOB_QUERY_TEMPLATES["greenhouse_board"].format(
-                        token=str(gh_token), term=term
-                    ),
+                    fmt("greenhouse_board", token=str(gh_token), term=term),
                     search_term=term,
                     company=name,
                 )
         for term in company_terms:
             add(
                 "company_ats",
-                TAVILY_JOB_QUERY_TEMPLATES["company_ats"].format(company=name, term=term),
+                fmt(
+                    "company_ats",
+                    company=name,
+                    term=term,
+                    domain=domain or name.replace(" ", "").lower() + ".com",
+                ),
                 search_term=term,
                 company=name,
             )
-            if not compact:
+            if not company_only and not compact and domain and "." in domain:
                 add(
                     "company_careers",
-                    TAVILY_JOB_QUERY_TEMPLATES["company_careers"].format(company=name, term=term),
+                    fmt("company_careers", company=name, term=term, domain=domain),
                     search_term=term,
                     company=name,
                 )
-        if domain and "." in domain and not compact:
+        if not company_only and domain and "." in domain and not compact:
             add(
                 "company_domain",
-                TAVILY_JOB_QUERY_TEMPLATES["company_domain"].format(domain=domain, term=primary_term),
+                fmt("company_domain", domain=domain, term=primary_term),
                 search_term=primary_term,
                 company=name,
             )
@@ -352,10 +393,16 @@ def discover_company_jobs_via_tavily(
 
     specs: list[dict[str, str]] = []
     term = search_terms[0] if search_terms else "software engineer"
+    exclusions = tavily_aggregator_exclusions()
     specs.append(
         {
             "query_type": "company_ats",
-            "query": TAVILY_JOB_QUERY_TEMPLATES["company_ats"].format(company=company_name, term=term),
+            "query": TAVILY_JOB_QUERY_TEMPLATES["company_ats"].format(
+                company=company_name,
+                term=term,
+                domain=(domain or company_name.replace(" ", "").lower() + ".com"),
+                exclusions=exclusions,
+            ),
             "search_term": term,
             "company": company_name,
         }
@@ -365,7 +412,7 @@ def discover_company_jobs_via_tavily(
             {
                 "query_type": "company_domain",
                 "query": TAVILY_JOB_QUERY_TEMPLATES["company_domain"].format(
-                    domain=domain, term=term
+                    domain=domain, term=term, exclusions=exclusions
                 ),
                 "search_term": term,
                 "company": company_name,
@@ -483,10 +530,13 @@ def _search_query(
     search_depth: str = "basic",
     max_results: int = _MAX_RESULTS_PER_QUERY,
 ) -> list[dict[str, Any]]:
+    settings = get_settings()
+    days = int(getattr(settings, "scout_max_age_days", 30) or 0)
     return search_web(
         query,
         max_results=min(max_results, _MAX_RESULTS_PER_QUERY),
         search_depth=search_depth,
+        days=days or None,
     )
 
 
@@ -513,9 +563,12 @@ def _candidates_from_row(row: dict[str, Any], *, spec: dict[str, str]) -> list[_
     blob = " ".join(filter(None, [direct, title, snippet]))
     urls.extend(extract_job_urls(blob))
 
+    preferred = prefer_canonical_job_url(urls)
+    ordered = ([preferred] if preferred else []) + [u for u in urls if u != preferred]
+
     out: list[_UrlCandidate] = []
     seen: set[str] = set()
-    for raw in urls:
+    for raw in ordered:
         url = _clean_url(raw)
         key = _normalize_job_url(url)
         if not key or key in seen or _should_skip_url(url):
@@ -557,11 +610,7 @@ def _pick_companies_for_tavily(companies: list[Company], *, max_companies: int) 
 
 
 def _normalize_job_url(url: str) -> str:
-    parsed = urlparse(url.strip())
-    if not parsed.netloc:
-        return ""
-    path = parsed.path.rstrip("/")
-    return f"{parsed.scheme}://{parsed.netloc.lower()}{path}".lower()
+    return normalize_job_url(url) if urlparse(url.strip()).netloc else ""
 
 
 def _clean_url(url: str) -> str:
@@ -570,6 +619,8 @@ def _clean_url(url: str) -> str:
 
 def _should_skip_url(url: str) -> bool:
     lower = url.lower()
+    if is_job_aggregator_url(url):
+        return True
     if any(frag in lower for frag in _SKIP_URL_FRAGMENTS):
         return True
     if "/jobs" in lower and lower.rstrip("/").endswith("/jobs"):

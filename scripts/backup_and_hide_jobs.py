@@ -6,10 +6,9 @@ from __future__ import annotations
 import csv
 import json
 from datetime import datetime, timezone
-from pathlib import Path
 
 from openrole.config import _REPO_ROOT
-from openrole.db.models import Contact, Job, Outreach
+from openrole.db.models import Contact
 from openrole.db.repository import list_contacts_for_job, list_jobs_for_tracker, list_outreach_drafts
 from openrole.db.session import session_scope
 

@@ -81,8 +81,31 @@ def handshake_mcp_installed() -> bool:
         return False
 
 
+def sanitize_playwright_browsers_path() -> None:
+    """Drop Cursor/agent sandbox browser paths so Patchright uses ~/Library/Caches/ms-playwright.
+
+    Cursor sets PLAYWRIGHT_BROWSERS_PATH to a temp cache that often lacks the
+    Patchright Chromium build CareerShift/Handshake need.
+    """
+    import os
+
+    raw = (os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or "").strip()
+    if not raw:
+        return
+    lower = raw.lower()
+    bad = (
+        "cursor-sandbox-cache" in lower
+        or "/cursor-" in lower
+        or "/T/cursor" in raw
+        or not Path(raw).is_dir()
+    )
+    if bad:
+        os.environ.pop("PLAYWRIGHT_BROWSERS_PATH", None)
+
+
 def patchright_browser_ready() -> bool:
-    """True when Patchright's Chromium binary is present (required for --login)."""
+    """True when Patchright Chromium (and headless shell) binaries are present."""
+    sanitize_playwright_browsers_path()
     cache_dirs = (
         Path.home() / "Library" / "Caches" / "ms-playwright",
         Path.home() / ".cache" / "ms-playwright",
@@ -93,18 +116,44 @@ def patchright_browser_ready() -> bool:
         / "Contents"
         / "MacOS"
         / "Google Chrome for Testing",
+        Path("chrome-mac")
+        / "Google Chrome for Testing.app"
+        / "Contents"
+        / "MacOS"
+        / "Google Chrome for Testing",
         Path("chrome-linux") / "chrome",
         Path("chrome-win") / "chrome.exe",
     )
-    for cache in cache_dirs:
-        if not cache.is_dir():
-            continue
+    headless_names = (
+        Path("chrome-headless-shell-mac-arm64") / "chrome-headless-shell",
+        Path("chrome-headless-shell-mac-x64") / "chrome-headless-shell",
+        Path("chrome-headless-shell-linux64") / "chrome-headless-shell",
+        Path("chrome-headless-shell-win64") / "chrome-headless-shell.exe",
+    )
+
+    def _has_chromium(cache: Path) -> bool:
         for d in cache.glob("chromium-*"):
             if d.name.startswith("chromium_headless"):
                 continue
             for rel in chrome_names:
                 if (d / rel).is_file():
                     return True
+        return False
+
+    def _has_headless_shell(cache: Path) -> bool:
+        for d in cache.glob("chromium_headless_shell-*"):
+            for rel in headless_names:
+                if (d / rel).is_file():
+                    return True
+        return False
+
+    for cache in cache_dirs:
+        if not cache.is_dir():
+            continue
+        # Full Chromium is required for persistent/login windows; headless shell
+        # is required for headless=True launches on Patchright 1228+.
+        if _has_chromium(cache) and _has_headless_shell(cache):
+            return True
     return False
 
 
@@ -158,6 +207,8 @@ def fetch_from_handshake(info: JobUrlInfo, *, visible_browser: bool = False) -> 
             "Handshake session expired or job page redirected to login. "
             "Re-login: python scripts/handshake_login.py"
         )
+    if _looks_like_search_page(parsed):
+        raise HandshakeMCPError("Handshake returned its search page. Open the posting or paste the job description.")
     return parsed
 
 
@@ -309,6 +360,19 @@ def _looks_like_login_page(parsed: ParsedJob) -> bool:
     return False
 
 
+def _looks_like_search_page(parsed: ParsedJob) -> bool:
+    """Recognize loading/search UI without treating short job cards as junk."""
+    from html import unescape
+
+    title = (parsed.title or "").strip().lower()
+    if title in {"finding jobs", "finding jobs…", "finding jobs...", "job search", "search jobs"}:
+        return True
+    if (parsed.company_name or "").strip().lower() not in {"", "unknown company"}:
+        return False
+    description = unescape(re.sub(r"<[^>]+>", " ", parsed.description or ""))
+    return bool(re.search(r"^\s*(?:finding jobs|search for jobs)(?:\s|[.…]|$)", description, re.I))
+
+
 def _payload_to_parsed_job(payload: dict[str, Any], *, source_url: str, job_id: str) -> ParsedJob:
     meta = payload.get("metadata") or {}
     sections = payload.get("sections") or {}
@@ -324,6 +388,8 @@ def _payload_to_parsed_job(payload: dict[str, Any], *, source_url: str, job_id: 
     if salary and meta.get("salary_type") == "hourly":
         salary = float(salary) / 100  # Handshake GraphQL uses cents
 
+    from openrole.tools.posting_dates import posted_at_from_mapping
+
     return ParsedJob(
         title=meta.get("title") or f"Handshake job {job_id}",
         company_name=meta.get("company") or "Unknown company",
@@ -335,6 +401,7 @@ def _payload_to_parsed_job(payload: dict[str, Any], *, source_url: str, job_id: 
         source_platform="handshake",
         apply_url=meta.get("apply_url") or source_url,
         external_id=job_id,
+        posted_at=posted_at_from_mapping(meta if isinstance(meta, dict) else None),
         raw_payload={"metadata": meta, "sections_keys": list(sections.keys()), "salary_usd": salary},
     )
 
@@ -401,8 +468,12 @@ def search_handshake_jobs(
                 _search_card_to_parsed({"id": jid, "title": f"Handshake job {jid}"})
                 for jid in job_ids[:max_jobs]
             ]
-        diagnostic = _search_diagnostic(payload) if not cards else None
-        return cards, diagnostic
+        valid = [card for card in cards if not _looks_like_search_page(card)]
+        diagnostic = None if valid else (
+            "Handshake returned its search/loading page instead of a posting"
+            if cards else _search_diagnostic(payload)
+        )
+        return valid, diagnostic
 
     out: list[ParsedJob] = []
     for index, job_id in enumerate(job_ids):
@@ -412,7 +483,7 @@ def search_handshake_jobs(
             detail = _call_tool_sync("get_job_details", {"job_id": job_id})
             url = detail.get("url") or f"https://app.joinhandshake.com/stu/jobs/{job_id}"
             parsed = _payload_to_parsed_job(detail, source_url=url, job_id=job_id)
-            if not _looks_like_login_page(parsed):
+            if not (_looks_like_login_page(parsed) or _looks_like_search_page(parsed)):
                 out.append(parsed)
         except HandshakeMCPError:
             continue
@@ -425,6 +496,8 @@ def _search_card_to_parsed(item: dict[str, Any]) -> ParsedJob:
     title = item.get("title") or f"Handshake job {job_id}"
     company = item.get("company") or item.get("employer") or "Unknown company"
     url = item.get("url") or f"https://app.joinhandshake.com/stu/jobs/{job_id}"
+    from openrole.tools.posting_dates import posted_at_from_mapping
+
     return ParsedJob(
         title=title,
         company_name=company,
@@ -434,5 +507,6 @@ def _search_card_to_parsed(item: dict[str, Any]) -> ParsedJob:
         source_platform="handshake",
         apply_url=url,
         external_id=job_id or None,
+        posted_at=posted_at_from_mapping(item),
         raw_payload={"metadata": item, "search_card": True},
     )

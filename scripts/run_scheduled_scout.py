@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cron-friendly Job Scout — uses .env defaults + optional resume label."""
+"""Cron-friendly Job Scout — uses config/scout_roles.yml + .env defaults."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ def main() -> int:
     parser.add_argument(
         "--resume-label",
         default=None,
-        help="Resume variant label (default: SCOUT_DEFAULT_RESUME_LABEL or first in .env)",
+        help="Optional resume for soft alignment (default: role set only from scout_roles.yml)",
     )
     parser.add_argument("--min-score", type=int, default=None)
     parser.add_argument("--no-handshake", action="store_true")
@@ -22,13 +22,9 @@ def main() -> int:
     args = parser.parse_args()
 
     from openrole.agents.job_scout import run_job_scout
-    from openrole.config import get_settings
-
-    settings = get_settings()
-    resume_label = args.resume_label or settings.scout_default_resume_label or None
 
     report = run_job_scout(
-        resume_label=resume_label,
+        resume_label=args.resume_label or None,
         min_score=args.min_score,
         include_handshake=not args.no_handshake,
         sync_sheets=not args.no_sheets,

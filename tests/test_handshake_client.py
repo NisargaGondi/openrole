@@ -2,7 +2,6 @@
 
 from unittest.mock import patch
 
-import pytest
 
 from openrole.scrapers.handshake_client import (
     HandshakeMCPError,
@@ -11,7 +10,6 @@ from openrole.scrapers.handshake_client import (
     fetch_from_handshake,
     public_handshake_job_url,
 )
-from openrole.schemas.job import ParsedJob
 from openrole.scrapers.url_detect import detect_job_url
 
 
@@ -96,3 +94,15 @@ def test_call_tool_sync_retries_rate_limit(mock_run):
 
     assert out["metadata"]["title"] == "OK"
     assert mock_run.call_count == 2
+
+
+def test_handshake_search_ignores_loading_ui_but_can_keep_a_short_card(monkeypatch):
+    import openrole.scrapers.handshake_client as client
+
+    monkeypatch.setattr(client, 'handshake_ready', lambda: True)
+    platform_page = {'id': '1', 'title': 'Finding jobs…', 'description': '<p>Finding jobs…</p>'}
+    card = {'id': '2', 'title': 'Software Engineer', 'company': 'Acme'}
+    monkeypatch.setattr(client, '_call_tool_sync', lambda *a, **kw: {'jobs': [platform_page, card]})
+    jobs, diagnostic = client.search_handshake_jobs(keywords='software', fetch_details=False)
+    assert [job.external_id for job in jobs] == ['2']
+    assert diagnostic is None

@@ -20,7 +20,11 @@ def discover_from_company_metadata(
     domain: str | None,
     metadata: dict[str, Any] | None,
 ) -> list[ParsedJob]:
-    """Pull open roles from Greenhouse/Lever/Ashby tokens or careers URL in company metadata."""
+    """Pull open roles from Greenhouse/Lever/Ashby tokens or a light careers-page probe.
+
+    Does **not** call Tavily — the scout already has a dedicated Tavily phase. Nested
+    Tavily here made ATS look stuck (long silent HTTPS waits per company).
+    """
     meta = metadata or {}
     jobs: list[ParsedJob] = []
 
@@ -39,6 +43,12 @@ def discover_from_company_metadata(
                         source_platform=JobPlatform.GREENHOUSE.value,
                         apply_url=item["url"],
                         external_id=str(item.get("id", "")),
+                        posted_at=item.get("posted_at"),
+                        raw_payload={
+                            "source_job_description": item["source_description"],
+                            "source_job_locations": item.get("locations") or [],
+                        }
+                        if item.get("source_description") else None,
                     )
                 )
         except Exception:
@@ -59,6 +69,12 @@ def discover_from_company_metadata(
                         source_platform=JobPlatform.LEVER.value,
                         apply_url=item["url"],
                         external_id=str(item.get("id", "")),
+                        posted_at=item.get("posted_at"),
+                        raw_payload={
+                            "source_job_description": item["source_description"],
+                            "source_job_locations": item.get("locations") or [],
+                        }
+                        if item.get("source_description") else None,
                     )
                 )
         except Exception:
@@ -79,40 +95,20 @@ def discover_from_company_metadata(
                         source_platform=JobPlatform.ASHBY.value,
                         apply_url=item["url"],
                         external_id=str(item.get("id", "")),
+                        posted_at=item.get("posted_at"),
+                        raw_payload={
+                            "source_job_description": item["source_description"],
+                            "source_job_locations": item.get("locations") or [],
+                        }
+                        if item.get("source_description") else None,
                     )
                 )
         except Exception:
             pass
 
     careers_url = meta.get("careers_url")
-    if careers_url:
-        from openrole.tools.web_search import is_configured as tavily_ready
-
-        if tavily_ready():
-            from openrole.agents.tavily_job_discovery import discover_company_jobs_via_tavily
-
-            tavily_jobs = discover_company_jobs_via_tavily(
-                company_name=company_name,
-                domain=domain,
-                search_terms=["software engineer", "machine learning engineer"],
-                careers_url=str(careers_url),
-            )
-            jobs.extend(tavily_jobs)
-        elif not jobs:
-            jobs.extend(_probe_careers_page(company_name, domain, str(careers_url)))
-    elif not jobs:
-        from openrole.tools.web_search import is_configured as tavily_ready
-
-        if tavily_ready() and domain:
-            from openrole.agents.tavily_job_discovery import discover_company_jobs_via_tavily
-
-            jobs.extend(
-                discover_company_jobs_via_tavily(
-                    company_name=company_name,
-                    domain=domain,
-                    search_terms=["software engineer", "machine learning engineer"],
-                )
-            )
+    if careers_url and not jobs:
+        jobs.extend(_probe_careers_page(company_name, domain, str(careers_url)))
 
     return jobs
 

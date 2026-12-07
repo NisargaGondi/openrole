@@ -1,0 +1,107 @@
+# Scout role content set — search terms + title gates (not resume buzzwords).
+# Edit this file, then re-run Scout Automate.
+#
+# search_terms: JobSpy / Tavily / Handshake queries. Budget is split across terms,
+# so a longer list searches more categories without multiplying total ingest.
+# title_positive: job title must match at least one (case-insensitive substring)
+# title_negative: hard-reject if any match
+
+search_terms:
+  # Level-qualified queries for a May 2027 MS grad (Dec 2026 fit-model rewrite).
+  # The old list (55 generic terms like "software engineer", "site reliability
+  # engineer", "quantitative developer") returned mostly senior/off-target roles:
+  # ~10% of evaluated hits were worth applying to. The fit model
+  # (config/scout_fit.yml) scores everything that comes back.
+  # AI security / safety (top priority)
+  - "AI security engineer"
+  - "LLM security engineer"
+  - "AI red team"
+  - "machine learning security engineer"
+  - "AI safety research engineer"
+  - "trust and safety machine learning engineer"
+  # ML / AI engineering, early career
+  - "new grad machine learning engineer"
+  - "machine learning engineer 2027"
+  - "university graduate machine learning engineer"
+  - "entry level machine learning engineer"
+  - "new grad AI engineer"
+  - "entry level AI engineer"
+  - "research engineer new grad"
+  - "applied scientist new grad"
+  # Security, early career
+  - "security engineer new grad"
+  - "entry level security engineer"
+  - "product security engineer early career"
+  - "security researcher entry level"
+  # Software engineering, early career (AI-leaning)
+  - "new grad software engineer 2027"
+  - "software engineer new grad AI"
+  - "early career software engineer"
+  - "university graduate software engineer"
+  - "forward deployed engineer new grad"
+
+title_positive:
+  - "machine learning"
+  - "ml engineer"
+  - "software engineer"
+  - "software developer"
+  - "ai engineer"
+  - "ai security"
+  - "llm"
+  - "cybersecurity"
+  - "security engineer"
+  - "security researcher"
+  - "application security"
+  - "product security"
+  - "cloud security"
+  - "information security"
+  - "offensive security"
+  - "detection engineer"
+  - "threat detection"
+  - "applied scientist"
+  - "research scientist"
+  - "research engineer"
+  - "mlops"
+  - "machine learning platform"
+  - "ml platform"
+  - "ai platform"
+  - "inference"
+  - "foundation model"
+  - "generative ai"
+  - "backend engineer"
+  - "full stack"
+  - "full-stack"
+  - "platform engineer"
+  - "infrastructure engineer"
+  - "distributed systems"
+  - "developer tools"
+  - "developer experience"
+  - "new grad"
+  - "early career"
+  - "university grad"
+  - "forward deployed"
+  - "technical staff"
+  - "red team"
+  - "trust and safety"
+  - "model deployment"
+
+title_negative:
+  - "sales"
+  - "account executive"
+  - "recruiter"
+  - "talent acquisition"
+  - "marketing manager"
+  - "product manager"
+  - "project manager"
+  - "business analyst"
+  - "data entry"
+  - "customer success"
+  - "customer support"
+  - "nurse"
+  - "pharmacist"
+  - "wealth"
+  - "financial advisor"
+  - "intern"
+  - "internship"
+  - "dozent"
+  - "weiterbildung"

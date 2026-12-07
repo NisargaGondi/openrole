@@ -98,3 +98,62 @@ def test_greenhouse_ingest(mock_get_json, _mock_enrich, monkeypatch):
 def test_workday_requires_text():
     with pytest.raises(JobIngestionError):
         ingest_job(job_url="https://acme.wd5.myworkdayjobs.com/en-US/careers/jobs")
+
+
+def test_reingest_preserves_pipeline_state():
+    """Re-ingesting a saved job must not wipe evaluation, resume analyses or dates."""
+    from openrole.db.models import Job
+    from openrole.db.repository import _apply_parsed_to_job
+
+    job = Job(
+        company_id="c1",
+        title="ML Engineer",
+        description="old",
+        locations=["Pittsburgh, PA"],
+        raw_payload={
+            "evaluation": {"score": 4.2},
+            "resume_analyses": {"ml": {"match_score": 81}},
+            "followups": {"items": [1]},
+            "scout": {"relevance_score": 60},
+        },
+    )
+    parsed = ParsedJob(
+        title="ML Engineer",
+        company_name="Initech",
+        description="new description",
+        locations=[],
+        raw_payload={"scout": {"relevance_score": 90}, "spa_hints": {"x": 1}},
+    )
+    _apply_parsed_to_job(job, parsed, "c1")
+    assert job.raw_payload["evaluation"] == {"score": 4.2}
+    assert job.raw_payload["resume_analyses"]["ml"]["match_score"] == 81
+    assert job.raw_payload["followups"] == {"items": [1]}
+    assert job.raw_payload["scout"]["relevance_score"] == 90  # refreshable
+    assert job.raw_payload["spa_hints"] == {"x": 1}
+    assert job.description == "new description"
+    assert job.locations == ["Pittsburgh, PA"]  # not nulled by an empty scrape
+
+
+def test_existing_posting_preserves_real_description_and_manual_apply_url():
+    from openrole.db.models import Job
+    from openrole.db.repository import _apply_parsed_to_job
+
+    real_description = "Build and evaluate production software with the team. " * 12
+    manual_url = "https://company.example/apply/123"
+    job = Job(
+        title="Software Engineer",
+        description=real_description,
+        apply_url=manual_url,
+        raw_payload={"manual_apply_url": manual_url, "ats": {"apply_url": manual_url}},
+    )
+    parsed = ParsedJob(
+        title="Software Engineer",
+        company_name="Company",
+        description="The full job description was not available from the source.",
+        apply_url="https://company.example/apply/456",
+        raw_payload={"ats": {"apply_url": "https://company.example/apply/456"}},
+    )
+    _apply_parsed_to_job(job, parsed, "company-id")
+    assert job.description == real_description
+    assert job.apply_url == manual_url
+    assert job.raw_payload["ats"]["apply_url"] == manual_url

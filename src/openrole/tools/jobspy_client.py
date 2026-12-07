@@ -3,12 +3,40 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import re
+import subprocess
+import sys
 from typing import Any
 
 from openrole.schemas.job import ParsedJob
 from openrole.scrapers.url_detect import JobPlatform
 from openrole.util.json_safe import json_safe_dict
+
+
+def search_jobs_bounded(*, timeout_s: float = 30.0, **kwargs: Any) -> list[ParsedJob] | None:
+    """Run a board query in a worker that can be stopped on timeout."""
+    worker = (
+        "import json, sys\n"
+        "from openrole.tools.jobspy_client import search_jobs\n"
+        "rows = search_jobs(**json.load(sys.stdin))\n"
+        "print(json.dumps([row.model_dump(mode='json') for row in rows]))\n"
+    )
+    try:
+        result = subprocess.run(
+            [sys.executable, "-c", worker],
+            input=json.dumps(kwargs),
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return None
+    if result.returncode:
+        reason = result.stderr.strip().splitlines()
+        raise ValueError(reason[-1][:500] if reason else "JobSpy worker failed.")
+    return [ParsedJob.model_validate(row) for row in json.loads(result.stdout)]
 
 
 def is_available() -> bool:
@@ -160,6 +188,7 @@ def search_jobs(
     sites: tuple[str, ...] = ("indeed",),
     results_wanted: int = 25,
     fetch_descriptions: bool = True,
+    hours_old: int | None = None,
 ) -> list[ParsedJob]:
     """Bulk JobSpy search for the job scout (Indeed default; LinkedIn optional)."""
     if not is_available():
@@ -180,6 +209,8 @@ def search_jobs(
     }
     if "indeed" in site_list:
         kwargs["country_indeed"] = "USA"
+    if hours_old is not None and int(hours_old) > 0:
+        kwargs["hours_old"] = int(hours_old)
 
     try:
         df = scrape_jobs(**kwargs)
@@ -265,7 +296,13 @@ def _row_to_parsed_job(row: Any, *, source_url: str, platform: str = "linkedin")
         description = None
     location = row.get("location")
     locations = [str(location)] if location and str(location) != "nan" else []
-    return ParsedJob(
+    direct = _first_str(row, "job_url_direct", "jobUrlDirect")
+    # Prefer ATS direct apply URL when JobSpy provides it; keep board URL as source_url.
+    apply_candidate = direct or source_url or None
+    from openrole.tools.posting_dates import posted_at_from_mapping
+
+    row_map = {k: (None if str(v) == "nan" else v) for k, v in dict(row).items()}
+    parsed = ParsedJob(
         title=title,
         company_name=company,
         description=str(description) if description else None,
@@ -274,12 +311,15 @@ def _row_to_parsed_job(row: Any, *, source_url: str, platform: str = "linkedin")
         company_domain=_domain_from_company(company),
         source_url=source_url or None,
         source_platform=platform,
-        apply_url=source_url or None,
+        apply_url=apply_candidate,
         external_id=_extract_id_from_url(source_url or ""),
-        raw_payload=json_safe_dict(
-            {k: (None if str(v) == "nan" else v) for k, v in dict(row).items()}
-        ),
+        posted_at=posted_at_from_mapping(row_map),
+        raw_payload=json_safe_dict(row_map),
     )
+    from openrole.tools.apply_url_resolver import enrich_parsed_job_apply_url
+
+    enriched, _warnings = enrich_parsed_job_apply_url(parsed)
+    return enriched
 
 
 def _first_str(row: Any, *keys: str) -> str | None:

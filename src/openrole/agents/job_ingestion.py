@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-import json
-import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from collections.abc import Callable
 from typing import Any
 
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -22,6 +21,7 @@ from openrole.db.repository import save_parsed_job
 from openrole.llm import get_chat_model
 from openrole.llm.tracking import format_llm_activity, llm_usage_context
 from openrole.schemas.job import ParsedJob
+from openrole.vault.context import inject_vault_context
 from openrole.scrapers.ats_apis import fetch_from_ats
 from openrole.scrapers.handshake_client import (
     HandshakeMCPError,
@@ -98,6 +98,11 @@ def ingest_job(*, job_url: str | None = None, job_text: str | None = None) -> di
     }
 
 
+# GLM (and similar) often truncate mid-JSON when asked to echo a full JD as HTML.
+# Cap the enrich prompt; keep the original full description on the ParsedJob.
+_LLM_ENRICH_CONTENT_CAP = 8_000
+
+
 def enrich_parsed_job_with_llm(
     parsed: ParsedJob,
     *,
@@ -109,25 +114,43 @@ def enrich_parsed_job_with_llm(
     if not raw_content.strip():
         return parsed, ["LLM enrich skipped — no description text to parse."]
 
+    enrich_input = raw_content[:_LLM_ENRICH_CONTENT_CAP]
+    truncated = len(raw_content) > _LLM_ENRICH_CONTENT_CAP
     model = get_chat_model(ingestion=True, temperature=0.1)
     user = build_ingestion_user_message(
         source_url=parsed.source_url,
         source_platform=parsed.source_platform,
         scraper_hints=scraper_hints_from_parsed(parsed),
-        raw_content=raw_content,
-        pasted_supplement=pasted_text,
+        raw_content=enrich_input,
+        pasted_supplement=pasted_text[:_LLM_ENRICH_CONTENT_CAP] if pasted_text else None,
     )
     title_snip = (parsed.title or "role")[:48]
-    with llm_usage_context(
-        log_activity=log_activity,
-        detail=f"ingestion · {title_snip}",
-        pipeline_step="ingest",
-    ):
-        response = model.invoke(
-            [SystemMessage(content=INGESTION_SYSTEM_PROMPT), HumanMessage(content=user)]
+    try:
+        with llm_usage_context(
+            log_activity=log_activity,
+            detail=f"ingestion · {title_snip}",
+            pipeline_step="ingest",
+        ):
+            response = model.invoke(
+                inject_vault_context(
+                    [SystemMessage(content=INGESTION_SYSTEM_PROMPT), HumanMessage(content=user)],
+                    query=f"job ingestion {parsed.title or ''}",
+                )
+            )
+        payload = _parse_json_from_llm(response)
+    except Exception as exc:
+        # Manual ingest should still save the scrape/paste — same resilience as scout batch.
+        # Includes provider 404/429 and JSON parse failures (JobIngestionError).
+        return parsed, [f"LLM enrich failed ({exc}) — kept raw scrape."]
+
+    enriched, warnings = _apply_ingestion_payload(parsed, payload)
+    if truncated:
+        # Prefer the original full text over a truncated LLM rewrite.
+        warnings.append(
+            "JD was truncated for LLM enrich; stored original full description."
         )
-    payload = _parse_json_from_llm(str(response.content))
-    return _apply_ingestion_payload(parsed, payload)
+        enriched = enriched.model_copy(update={"description": parsed.description or enriched.description})
+    return enriched, warnings
 
 
 def enrich_parsed_jobs_batch_with_llm(
@@ -136,6 +159,7 @@ def enrich_parsed_jobs_batch_with_llm(
     batch_size: int | None = None,
     max_workers: int | None = None,
     log_activity: bool = True,
+    on_progress: Callable[[str], None] | None = None,
 ) -> tuple[list[tuple[ParsedJob, list[str]]], int]:
     """Batch LLM enrich for scout — fewer API calls than one-by-one.
 
@@ -163,17 +187,25 @@ def enrich_parsed_jobs_batch_with_llm(
     if workers == 1 or len(chunks) <= 1:
         results: list[tuple[ParsedJob, list[str]]] = []
         api_calls = 0
-        for start, chunk in chunks:
+        for i, (start, chunk) in enumerate(chunks, start=1):
             _start, chunk_results, calls = _enrich_jobs_chunk(
                 start=start, chunk=chunk, log_activity=log_activity
             )
             results.extend(chunk_results)
             api_calls += calls
+            if on_progress and len(chunks) > 1:
+                on_progress(
+                    format_llm_activity(
+                        f"batch enrich progress · {i}/{len(chunks)} call(s)",
+                        ingestion=True,
+                    )
+                )
         return results, api_calls
 
     parallel_workers = min(workers, len(chunks))
     results_by_start: dict[int, list[tuple[ParsedJob, list[str]]]] = {}
     api_calls = 0
+    completed = 0
     with ThreadPoolExecutor(max_workers=parallel_workers) as pool:
         futures = {
             pool.submit(
@@ -185,9 +217,27 @@ def enrich_parsed_jobs_batch_with_llm(
             for start, chunk in chunks
         }
         for future in as_completed(futures):
-            start, chunk_results, calls = future.result()
+            start = futures[future]
+            try:
+                start, chunk_results, calls = future.result()
+            except Exception as exc:
+                # Never abort sibling batches — fall back to raw scrapes for this chunk.
+                failed_chunk = next(c for s, c in chunks if s == start)
+                chunk_results = [
+                    (job, [f"Batch LLM enrich failed ({exc}) — kept raw scrape."])
+                    for job in failed_chunk
+                ]
+                calls = 0
             results_by_start[start] = chunk_results
             api_calls += calls
+            completed += 1
+            if on_progress and (completed == 1 or completed == len(chunks) or completed % 2 == 0):
+                on_progress(
+                    format_llm_activity(
+                        f"batch enrich progress · {completed}/{len(chunks)} call(s)",
+                        ingestion=True,
+                    )
+                )
 
     merged: list[tuple[ParsedJob, list[str]]] = []
     for start, _chunk in chunks:
@@ -201,7 +251,10 @@ def _enrich_jobs_chunk(
     chunk: list[ParsedJob],
     log_activity: bool,
 ) -> tuple[int, list[tuple[ParsedJob, list[str]]], int]:
-    """Run one batch LLM call for a slice of jobs (thread-safe — own model per call)."""
+    """Run one batch LLM call for a slice of jobs (thread-safe — own model per call).
+
+    On LLM/JSON failure, keeps raw scrapes with warnings instead of failing the whole scout.
+    """
     model = get_chat_model(ingestion=True, temperature=0.1)
     needs_llm: list[tuple[int, ParsedJob]] = []
     chunk_results: dict[int, tuple[ParsedJob, list[str]]] = {}
@@ -219,6 +272,7 @@ def _enrich_jobs_chunk(
         ordered = [chunk_results[start + offset] for offset in range(len(chunk))]
         return start, ordered, 0
 
+    # Keep payloads small — large batches often truncate mid-JSON on GLM.
     batch_input: list[dict[str, Any]] = []
     for batch_idx, (_orig_idx, parsed) in enumerate(needs_llm):
         batch_input.append(
@@ -227,24 +281,34 @@ def _enrich_jobs_chunk(
                 "source_url": parsed.source_url,
                 "source_platform": parsed.source_platform,
                 "scraper_hints": scraper_hints_from_parsed(parsed),
-                "raw_content": _raw_content_for_enrich(parsed, None)[:12_000],
+                "raw_content": _raw_content_for_enrich(parsed, None)[:4_000],
             }
         )
 
     user = build_batch_ingestion_user_message(batch_input)
     batch_detail = f"batch ingestion · {len(batch_input)} job(s)"
-    with llm_usage_context(
-        log_activity=log_activity,
-        detail=batch_detail,
-        pipeline_step="scout_ingest",
-    ):
-        response = model.invoke(
-            [SystemMessage(content=BATCH_INGESTION_SYSTEM_PROMPT), HumanMessage(content=user)]
-        )
-    payload = _parse_json_from_llm(str(response.content))
-    job_payloads = payload.get("jobs") if isinstance(payload, dict) else None
-    if not isinstance(job_payloads, list):
-        raise JobIngestionError("Batch LLM response must include a jobs array")
+    try:
+        with llm_usage_context(
+            log_activity=log_activity,
+            detail=batch_detail,
+            pipeline_step="scout_ingest",
+        ):
+            response = model.invoke(
+                inject_vault_context(
+                    [SystemMessage(content=BATCH_INGESTION_SYSTEM_PROMPT), HumanMessage(content=user)],
+                    query="scout batch job ingestion",
+                )
+            )
+        payload = _parse_json_from_llm(response)
+        job_payloads = payload.get("jobs") if isinstance(payload, dict) else None
+        if not isinstance(job_payloads, list):
+            raise JobIngestionError("Batch LLM response must include a jobs array")
+    except Exception as exc:
+        warn = f"Batch LLM enrich failed ({exc}) — kept raw scrape."
+        for orig_idx, parsed in needs_llm:
+            chunk_results[orig_idx] = (parsed, [warn])
+        ordered = [chunk_results[start + offset] for offset in range(len(chunk))]
+        return start, ordered, 1
 
     by_index: dict[int, dict[str, Any]] = {}
     for item in job_payloads:
@@ -305,6 +369,11 @@ def _apply_ingestion_payload(
         )
 
     meta = dict(parsed.raw_payload or {})
+    if parsed.description and not meta.get("source_job_description"):
+        from openrole.agents.scout_job_prepare import is_low_quality_job_description
+
+        if not is_low_quality_job_description(parsed.description):
+            meta["source_job_description"] = _raw_content_for_enrich(parsed, None)
     meta["llm_enrich"] = {
         k: payload.get(k)
         for k in (
@@ -619,15 +688,12 @@ def _heuristic_parse(text: str) -> ParsedJob:
     )
 
 
-def _parse_json_from_llm(content: str) -> dict[str, Any]:
-    content = content.strip()
-    if content.startswith("```"):
-        content = re.sub(r"^```(?:json)?\s*", "", content)
-        content = re.sub(r"\s*```$", "", content)
+def _parse_json_from_llm(content: Any) -> dict[str, Any]:
+    from openrole.llm.parse import LLMJSONError, extract_llm_text, parse_json_object
+
+    text = extract_llm_text(content)
     try:
-        data = json.loads(content)
-    except json.JSONDecodeError as exc:
-        raise JobIngestionError("LLM returned invalid JSON for job extraction") from exc
-    if not isinstance(data, dict):
-        raise JobIngestionError("LLM job extraction must be a JSON object")
-    return data
+        return parse_json_object(text, error_label="LLM job extraction")
+    except LLMJSONError as exc:
+        # Surface the snippet so Activity/UI explain truncation vs empty replies.
+        raise JobIngestionError(str(exc)) from exc

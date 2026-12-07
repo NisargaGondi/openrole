@@ -21,6 +21,7 @@ class ScoutHit(BaseModel):
     role_families: list[str] = Field(default_factory=list)
     opt_status: str | None = None
     reject_reason: str | None = None
+    shortlist: dict[str, Any] | None = None
 
 
 class ScoutRunReport(BaseModel):
@@ -29,15 +30,27 @@ class ScoutRunReport(BaseModel):
     finished_at: datetime | None = None
     search_terms: list[str] = Field(default_factory=list)
     discovered: int = 0
+    discovery_budget_used: int = 0
     ingested_new: int = 0
     updated_existing: int = 0
     skipped_low_score: int = 0
     skipped_not_software: int = 0
     skipped_resume_mismatch: int = 0
     skipped_experience_mismatch: int = 0
+    skipped_fit_mismatch: int = 0
     skipped_wrong_field: int = 0  # legacy alias in JSON exports
     skipped_opt: int = 0
     skipped_already_seen: int = 0
+    skipped_already_applied: int = 0
+    jd_recovered: int = 0  # placeholder descriptions filled from the company's ATS board
+    jd_missing: int = 0
+    skipped_stale: int = 0
+    skipped_start: int = 0
+    skipped_ghost: int = 0
+    skipped_expired: int = 0
+    skipped_listing: int = 0
+    skipped_no_description: int = 0
+    skipped_role_mismatch: int = 0
     companies_scouted_ats: int = 0
     companies_skipped_rotation: int = 0
     companies_scouted_tavily: int = 0
@@ -55,6 +68,7 @@ class ScoutRunReport(BaseModel):
     top_hits: list[dict[str, Any]] = Field(default_factory=list)
     notion_synced: int = 0
     sheets_synced: int = 0
+    scout_merge: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return self.model_dump(mode="json")

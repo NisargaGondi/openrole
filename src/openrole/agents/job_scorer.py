@@ -71,7 +71,7 @@ def _resume_keyword_set(profile: dict[str, Any]) -> set[str]:
     return _tokenize(build_resume_corpus(profile).lower())
 
 
-def score_job_relevance(
+def legacy_score_job_relevance(
     parsed: ParsedJob,
     *,
     profile: dict[str, Any],
@@ -125,3 +125,15 @@ def score_job_relevance(
 
 def should_run_resume_analysis(relevance_score: int, *, threshold: int) -> bool:
     return relevance_score >= threshold
+
+
+def score_job_relevance(
+    parsed: ParsedJob,
+    *,
+    profile: dict[str, Any],
+    search_term: str | None = None,
+) -> int:
+    """0-100 candidate fit (openrole.agents.fit_model). Hard rejects score 0."""
+    from openrole.agents.fit_model import score_fit
+
+    return score_fit(parsed).score

@@ -43,15 +43,18 @@ and optional hints from an API scraper. Your job is to:
   "visa_validation": "confirmed | inferred | unknown",
   "visa_notes": "1-3 sentences: CPT/OPT/sponsorship conclusion for an F-1 student",
   "visa_evidence": ["exact short quotes or paraphrases from the posting that support your verdict"],
-  "description_html": "FULL job description as clean semantic HTML",
+  "description_html": "FULL job description as clean semantic HTML, or null if input was truncated",
   "warnings": ["optional strings about ambiguity or missing data"]
 }
 
 ## description_html rules
 
+- Prefer returning structured fields even when description_html must be omitted.
+- If the source text is very long or truncated, set description_html to null rather than
+  producing incomplete/truncated JSON. The pipeline keeps the original scrape text.
 - Use only: <h2>, <h3>, <p>, <ul>, <ol>, <li>, <strong>, <em>, <br>
-- Include ALL substantive content: overview, responsibilities, qualifications, preferred,
-  compensation, benefits, EEO/legal boilerplate if present in source.
+- Include ALL substantive content when returning HTML: overview, responsibilities,
+  qualifications, preferred, compensation, benefits, EEO/legal boilerplate if present.
 - Do NOT invent paragraphs. Do NOT delete requirements because they seem redundant.
 - Convert messy plain text into logical sections with headings
   (e.g. Responsibilities, Minimum Qualifications, Preferred Qualifications, About {Company}).

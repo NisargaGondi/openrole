@@ -1,0 +1,148 @@
+# Scout fit model: how OpenRole decides whether a posting is right for YOU.
+# Score 0-100. Hard rejects (score 0) explain themselves in the scout log.
+# Edit freely; scripts/eval/scout_fit_benchmark.py measures any change against
+# the LLM evaluations already in your database.
+
+# Level: you graduate May 2027 (MS) with ~2 years of internship-level experience.
+level:
+  boost:            # titles/JDs that are explicitly for you
+    - "new grad"
+    - "new graduate"
+    - "university grad"
+    - "university graduate"
+    - "college grad"
+    - "campus"
+    - "early career"
+    - "early-career"
+    - "entry level"
+    - "entry-level"
+    - "2027"
+    - "masters"
+    - "master's"
+    - "graduate program"
+    - "associate"
+    - "junior"
+  reject_title:     # seniority you can't get
+    - "senior"
+    - "sr."
+    - "sr "
+    - "staff"
+    - "principal"
+    - "lead "
+    - "lead,"
+    - "manager"
+    - "director"
+    - "head of"
+    - "vp"
+    - "architect"
+    - "distinguished"
+    - " iii"
+    - " iv"
+    - "intern"
+    - "internship"
+    - "co-op"
+    - "postdoc"
+    - "professor"
+
+# Role families, best first. A title matching an earlier family wins.
+families:
+  ai_security:
+    weight: 40
+    match: ["ai security", "llm security", "ml security", "machine learning security",
+            "adversarial", "red team", "ai red", "prompt security", "model security",
+            "safety", "safeguards", "trust and safety", "trust & safety", "alignment"]
+  ml_engineering:
+    weight: 36
+    match: ["machine learning", "ml engineer", "ml/ai", "ai/ml", "ai engineer",
+            "applied ai", "applied ml", "research engineer", "applied scientist",
+            "research scientist", "research assistant", "ml developer", "machine learning developer",
+            "llm", "genai", "generative ai", "deep learning", "nlp", "agent"]
+  security:
+    weight: 32
+    match: ["security engineer", "security researcher", "product security",
+            "application security", "appsec", "offensive security", "detection engineer",
+            "threat", "vulnerability", "cybersecurity", "security software", "security"]
+  forward_deployed:
+    weight: 30
+    match: ["forward deployed", "solutions engineer, ai", "deployment strategist"]
+  software:
+    weight: 24
+    match: ["software engineer", "software developer", "backend", "full stack",
+            "full-stack", "member of technical staff", "swe", "software development engineer",
+            "sde", "product engineer", "developer"]
+  infra:
+    weight: 10
+    match: ["platform engineer", "infrastructure", "site reliability", "sre", "devops",
+            "data engineer", "data infrastructure", "cloud engineer", "mlops"]
+
+# Your strengths (resume + research). Each JD hit adds points (capped).
+strengths:
+  points_each: 3
+  cap: 24
+  terms: ["pytorch", "python", "llm", "large language model", "agent", "agentic",
+          "jailbreak", "prompt injection", "red team", "adversarial", "evaluation",
+          "benchmark", "safety", "security", "threat", "fastapi", "react", "next.js",
+          "typescript", "kubernetes", "docker", "onnx", "transformer", "fine-tun",
+          "rlhf", "reinforcement learning", "privacy", "fraud", "abuse", "detection"]
+
+# Domains that don't fit you. Each JD hit subtracts points (capped).
+weak_domains:
+  points_each: 6
+  cap: 30
+  terms: ["vmware", "vsphere", "mainframe", "cobol", "sap ", "salesforce", "servicenow admin",
+          ".net", "c#", "embedded firmware", "kernel driver", "kernel-mode", "fpga", "verilog",
+          "grc", "compliance analyst", "sox", "audit", "help desk", "itil", "active directory admin",
+          "quantitative trading", "market making", "low-latency c++", "hft", "pci-dss",
+          "payroll", "erp", "sharepoint", "jira administrator",
+          # Robotics / embodied AI research: Applied Intuition robot-learning roles
+          # scored 77 here but 2.9/5 in evaluation (her work is LLM security).
+          "robot learning", "diffusion policy", "vla post-training", "vision-language-action",
+          "gaussian splatting", "motion planning", "slam", "sim2real", "humanoid",
+          "manipulation policies"]
+
+# Requirements you can't meet → hard reject.
+hard_reject:
+  phd_required: ["phd required", "ph.d. required", "phd is required", "requires a phd",
+                 "doctorate required", "phd in computer science or related field required",
+                 "must have a phd", "completed phd"]
+  non_us_only: ["canada only", "uk only", "india only", "must reside in canada",
+                "eligible to work in canada", "eligible to work in the uk", "emea only"]
+
+# Location: you need US roles (or US-remote).
+location:
+  # Whole-word matches (", ca" used to match ", canada").
+  us_markers: ["united states", "usa", "us", "u.s.", "remote", "ca", "ny", "wa", "ma", "pa",
+               "tx", "il", "co", "ga", "va", "nj", "nc", "md", "dc", "az", "ut", "mn", "mi",
+               "fl", "california", "new york", "seattle", "boston", "pittsburgh", "austin",
+               "san francisco", "bay area", "chicago", "atlanta", "denver",
+               # US tech hubs that postings list without a state (TikTok: "San Jose")
+               "san jose", "mountain view", "palo alto", "menlo park", "sunnyvale", "santa clara",
+               "cupertino", "redmond", "bellevue", "los angeles", "san diego", "irvine",
+               "new york city", "nyc", "miami", "houston", "dallas", "philadelphia", "raleigh",
+               "salt lake city", "portland", "minneapolis", "detroit", "baltimore", "arlington",
+               "washington"]
+  foreign_markers: ["canada", "toronto", "vancouver", "london", "united kingdom", "india",
+                    "bangalore", "bengaluru", "hyderabad", "berlin", "germany", "paris",
+                    "singapore", "dublin", "ireland", "tel aviv", "israel", "amsterdam",
+                    "netherlands", "sydney", "australia", "tokyo", "japan", "warsaw", "poland",
+                    "mexico", "brazil", "zurich", "switzerland", "munich", "spain", "madrid",
+                    "taiwan", "taipei", "china", "beijing", "shanghai", "shenzhen", "hong kong",
+                    "korea", "seoul", "vietnam", "philippines", "manila", "indonesia", "jakarta",
+                    "malaysia", "thailand", "uae", "dubai", "saudi", "riyadh", "egypt", "nigeria",
+                    "kenya", "south africa", "argentina", "colombia", "chile", "portugal", "lisbon",
+                    "italy", "milan", "sweden", "stockholm", "denmark", "copenhagen", "norway",
+                    "finland", "belgium", "austria", "czech", "prague", "romania", "ukraine",
+                    "estonia", "new zealand", "emea", "apac", "latam"]
+
+# Pass threshold for ingest (0-100).
+min_fit: 50
+
+# Staffing agencies, job aggregators and body shops: postings are often
+# reposts, ghost jobs or contract placements. Matched against the company name.
+low_quality_employers:
+  penalty: 25
+  match: ["talent", "staffing", "recruit", "recruiting", "jobgether", "cruitical",
+          "beaconfire", "dice", "hired.com", "crossover", "consultancy", "infotech",
+          "it solutions", "technologies pvt", "fde times", "for leaders", "career",
+          "hiring", "jobs", "headhunt", "placement", "manpower", "randstad", "robert half",
+          "teksystems", "insight global", "kforce", "apex systems", "cyber coders", "cybercoders"]

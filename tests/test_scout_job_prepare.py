@@ -42,26 +42,47 @@ def test_mayo_style_sponsorship_language_ineligible():
 
 
 def test_evaluate_rejects_after_llm_ineligible():
+    """LLM ineligible alone is soft (unknown); require_opt_mention still gates unknowns."""
     job = ParsedJob(
         title="Security Engineer",
-        company_name="Mayo Clinic",
-        description="<p>Security role.</p>",
+        company_name="Acme",
+        description="<p>Security role building detection systems.</p>",
         raw_payload={
             "llm_enrich": {
                 "visa_status": "ineligible",
-                "work_auth_us_only": True,
-                "visa_notes": "No sponsorship; does not participate in F-1 STEM OPT.",
+                "visa_notes": "Model guessed — JD never said no sponsorship.",
             }
         },
     )
     profile = {"scout_resume_profile": None, "resumes": []}
-    verdict = evaluate_scout_job(
+    # Soft: without require_opt, quiet JD + LLM ineligible still passes
+    soft = evaluate_scout_job(
         job,
         profile=profile,
-        settings=_settings(scout_min_relevance_score=0),
+        settings=_settings(scout_min_relevance_score=0, scout_require_opt_mention=False),
+    )
+    assert soft.passed
+    assert soft.opt_status == "unknown"
+
+    # Hard JD language still rejects
+    hard = ParsedJob(
+        title="Security Engineer",
+        company_name="Mayo Clinic",
+        description=(
+            "Authorization to work and remain in the United States, without necessity for "
+            "Mayo Clinic sponsorships now, or in the future. Mayo Clinic does not participate "
+            "in the F-1 STEM OPT extension program."
+        ),
+        raw_payload={"llm_enrich": {"visa_status": "ineligible"}},
+    )
+    verdict = evaluate_scout_job(
+        hard,
+        profile=profile,
+        settings=_settings(scout_min_relevance_score=0, scout_require_opt_mention=False),
     )
     assert not verdict.passed
     assert verdict.reject_reason == RejectReason.OPT_INELIGIBLE
+    assert verdict.opt_status == "ineligible"
 
 
 def test_clean_jd_still_accepts_stem_opt():

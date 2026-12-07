@@ -39,7 +39,9 @@ def test_html_to_text_strips_tags():
 
 
 @patch("openrole.scrapers.universal.extract_url")
-def test_fetch_page_text_prefers_tavily(mock_extract):
+@patch("openrole.scrapers.universal.tavily_configured", return_value=True)
+@patch("openrole.scrapers.universal._fetch_html", side_effect=UniversalScrapeError("offline in tests"))
+def test_fetch_page_text_prefers_tavily(_mock_html, _mock_tavily, mock_extract):
     mock_extract.return_value = {"raw_content": "x" * 250, "url": "https://example.com/job"}
     text, source, hints = fetch_page_text("https://example.com/job")
     assert source.startswith("tavily")
