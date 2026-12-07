@@ -296,7 +296,7 @@ def test_job_status_import_valid_enum(tmp_path: Path, monkeypatch):
     hub_dir = vault / "04-Jobs" / f"{job_id[:8]}-co-role"
     hub_dir.mkdir(parents=True)
     (hub_dir / "Hub.md").write_text(
-        f'---\njob_id: "{job_id}"\nstatus: "applied"\n---\n\n# Hub',
+        f'---\njob_id: "{job_id}"\nstatus: "applied"\nsynced_status: "discovered"\n---\n\n# Hub',
         encoding="utf-8",
     )
 
@@ -323,6 +323,55 @@ def test_job_status_import_valid_enum(tmp_path: Path, monkeypatch):
     monkeypatch.setattr("openrole.vault.phase4_import.session_scope", _scope)
     count, _ = import_job_status_frontmatter(dry_run=False, root=vault)
     assert count == 1
+    with Session() as session:
+        assert session.get(Job, job_id).status == JobStatus.APPLIED
+
+
+def test_job_status_import_keeps_openrole_status_for_stale_notes(tmp_path: Path, monkeypatch):
+    """Old exports and notes OpenRole changed since must not revive archived or rejected roles."""
+    from contextlib import contextmanager
+
+    from openrole.db.models import Base, Company, Job, JobStatus
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'test.db'}")
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine)
+    notes = {
+        # Exported before synced_status existed; the role was archived later.
+        "33333333-4444-5555-6666-777777777777": ('status: "discovered"', JobStatus.ARCHIVED),
+        # Exported while applied; OpenRole recorded the rejection later. He changed nothing.
+        "44444444-5555-6666-7777-888888888888": ('status: "applied"\nsynced_status: "applied"', JobStatus.REJECTED),
+        # He marked it applied in Obsidian, but OpenRole archived it after that export: OpenRole wins.
+        "55555555-6666-7777-8888-999999999999": ('status: "applied"\nsynced_status: "discovered"', JobStatus.ARCHIVED),
+    }
+    with Session() as session:
+        co = Company(name="Co", domain="co.com")
+        session.add(co)
+        session.flush()
+        for job_id, (fm, db_status) in notes.items():
+            hub = tmp_path / "vault" / "04-Jobs" / f"{job_id[:8]}-co-role" / "Hub.md"
+            hub.parent.mkdir(parents=True)
+            hub.write_text(f'---\njob_id: "{job_id}"\n{fm}\n---\n\n# Hub', encoding="utf-8")
+            session.add(Job(id=job_id, title="T", company_id=co.id, status=db_status, raw_payload={}))
+        session.commit()
+
+    @contextmanager
+    def _scope():
+        s = Session()
+        try:
+            yield s
+        finally:
+            s.close()
+
+    monkeypatch.setattr("openrole.vault.phase4_import.session_scope", _scope)
+    count, changes = import_job_status_frontmatter(dry_run=False, root=tmp_path / "vault")
+    assert count == 0
+    assert any("Kept OpenRole's status for 2 role(s)" in c for c in changes)
+    with Session() as session:
+        for job_id, (_, db_status) in notes.items():
+            assert session.get(Job, job_id).status == db_status
 
 
 def test_lint_detects_broken_wikilink(tmp_path: Path):

@@ -356,12 +356,21 @@ def import_outreach_drafts(*, dry_run: bool = True, root: Path | None = None) ->
 
 
 def import_job_status_frontmatter(*, dry_run: bool = True, root: Path | None = None) -> tuple[int, list[str]]:
+    """Copy a status he changed in a job's Hub.md into the database.
+
+    The export writes ``synced_status`` next to ``status``. A note counts as his edit only when
+    ``status`` differs from ``synced_status``, and it is applied only while OpenRole still has
+    ``synced_status`` (otherwise OpenRole changed the role after that export, and OpenRole wins).
+    Notes exported before ``synced_status`` existed are left alone: applying their stale
+    ``status`` would revive about 1,600 archived roles and turn rejections back into "applied".
+    """
     root = root or vault_root()
     jobs_dir = root / "04-Jobs"
     if not jobs_dir.is_dir():
         return 0, []
 
     updated = 0
+    stale = 0
     changes: list[str] = []
     for hub_parent in jobs_dir.iterdir():
         hub = hub_parent / "Hub.md"
@@ -370,12 +379,16 @@ def import_job_status_frontmatter(*, dry_run: bool = True, root: Path | None = N
         raw = hub.read_text(encoding="utf-8", errors="replace")
         fm = _parse_frontmatter(raw)
         status = fm.get("status", "").strip('"').lower()
+        synced = fm.get("synced_status", "").strip('"').lower()
         jid = fm.get("job_id", "").strip('"')
-        if not status or status not in _CANONICAL_STATUSES or not jid:
+        if not status or status not in _CANONICAL_STATUSES or not jid or status == synced:
             continue
         with session_scope() as session:
             job = session.get(Job, jid)
             if job is None or job.status.value == status:
+                continue
+            if not synced or job.status.value != synced:
+                stale += 1
                 continue
             updated += 1
             changes.append(f"Status import {jid[:8]} → {status}")
@@ -384,6 +397,8 @@ def import_job_status_frontmatter(*, dry_run: bool = True, root: Path | None = N
                 session.commit()
                 append_import_audit(file_rel=str(hub.relative_to(root)), fields=["status"], root=root)
 
+    if stale:
+        changes.append(f"Kept OpenRole's status for {stale} role(s) whose note is older than OpenRole's change")
     return updated, changes
 
 

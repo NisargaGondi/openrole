@@ -362,6 +362,8 @@ class VaultExporter:
             "match_score": match_score,
             "source_url": source_url,
             "synced_at": utc_now_iso(),
+            # What OpenRole wrote: the import applies `status` only when he changed it from this.
+            "synced_status": status,
         }
         history = payload.get("match_score_history") or []
         if isinstance(history, list) and history:
