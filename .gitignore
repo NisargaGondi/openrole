@@ -5,6 +5,9 @@
 gen-lang-client-*.json
 *-service-account*.json
 
+# Local take-home / scratch (may contain API keys)
+.local/
+
 # Python
 __pycache__/
 *.py[cod]
@@ -42,3 +45,11 @@ data/*
 !data/.gitkeep
 *.db
 *.sqlite3
+
+# Personal Obsidian vault written by OpenRole (jobs, people, resumes, profile).
+# This repository is public: the vault stays local (back it up privately).
+open-role/
+
+# Agent and scratch folders
+.cursor/
+.tmp_*/
