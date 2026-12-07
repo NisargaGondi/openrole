@@ -1,0 +1,9 @@
+{
+  "id": "openrole-sync",
+  "name": "OpenRole Sync",
+  "version": "0.1.0",
+  "minAppVersion": "1.4.0",
+  "description": "OpenRole Obsidian Brain — sync status, import trigger, last export time.",
+  "author": "OpenRole",
+  "isDesktopOnly": false
+}

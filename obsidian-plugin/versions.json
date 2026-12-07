@@ -1,0 +1,6 @@
+{
+  "id": "openrole-sync",
+  "name": "OpenRole Sync",
+  "version": "0.1.0",
+  "main": "main.js"
+}
