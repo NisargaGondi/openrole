@@ -10,7 +10,7 @@ export NEXT_PUBLIC_API_URL="${NEXT_PUBLIC_API_URL:-http://127.0.0.1:8000}"
 unset npm_config_devdir
 
 if command -v lsof >/dev/null 2>&1; then
-  stale_pids=$(lsof -ti ":$PORT" 2>/dev/null || true)
+  stale_pids=$(lsof -ti "tcp:$PORT" -sTCP:LISTEN 2>/dev/null || true)
   if [[ -n "${stale_pids:-}" ]]; then
     echo "Stopping stale process(es) on port $PORT: $stale_pids"
     kill $stale_pids 2>/dev/null || true

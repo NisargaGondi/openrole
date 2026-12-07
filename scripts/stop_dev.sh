@@ -8,7 +8,7 @@ WEB_PORT="${OPENROLE_WEB_PORT:-3000}"
 kill_port() {
   local port="$1"
   local pids
-  pids=$(lsof -ti ":$port" 2>/dev/null || true)
+  pids=$(lsof -ti "tcp:$port" -sTCP:LISTEN 2>/dev/null || true)
   if [[ -n "${pids:-}" ]]; then
     echo "Stopping port $port: $pids"
     kill $pids 2>/dev/null || true

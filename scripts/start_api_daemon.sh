@@ -6,7 +6,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 if command -v lsof >/dev/null 2>&1; then
-  pids=$(lsof -ti :8000 2>/dev/null || true)
+  pids=$(lsof -ti tcp:8000 -sTCP:LISTEN 2>/dev/null || true)
   if [[ -n "${pids:-}" ]]; then
     kill $pids 2>/dev/null || true
     sleep 0.4

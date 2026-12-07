@@ -15,7 +15,7 @@ launchctl bootout "$LABEL" 2>/dev/null || true
 sleep 0.4
 # Free port in case a zombie still holds it
 if command -v lsof >/dev/null 2>&1; then
-  pids=$(lsof -ti :3000 2>/dev/null || true)
+  pids=$(lsof -ti tcp:3000 -sTCP:LISTEN 2>/dev/null || true)
   if [[ -n "${pids:-}" ]]; then
     kill $pids 2>/dev/null || true
     sleep 0.4
