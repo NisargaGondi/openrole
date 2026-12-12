@@ -710,43 +710,156 @@ def _finalize_untracked(groups: dict[str, dict[str, Any]]) -> list[dict[str, Any
     return sorted(out, key=lambda e: e["last_at"], reverse=True)
 
 
-def import_untracked(keys: list[str] | None = None) -> dict[str, Any]:
-    """Add applications found in the inbox (last sync) to the tracker. ``keys=None`` adds all."""
+def _add_to_tracker(session, entries: list[dict[str, Any]], *, mark: dict[str, Any] | None = None,
+                    ) -> list[dict[str, Any]]:
     from openrole.db.models import Company, Job, JobStatus
     from openrole.db.repository import upsert_company
+
+    created = []
+    for e in entries:
+        company = session.get(Company, e["company_id"]) if e.get("company_id") else None
+        if company is None:
+            domain = e.get("sender_domain") or ""
+            domain = None if any(domain == a or domain.endswith("." + a) for a in ATS_SENDERS) else domain
+            company = upsert_company(session, name=e["company"], domain=domain)
+        first = (e.get("emails") or [{}])[0]
+        raw: dict[str, Any] = {
+            "imported_from_inbox": True,
+            "tracker": {"applied_at": e["first_at"][:10], "applied_detected_from": "email"},
+            "email_signals": [{**m, "confidence": "strong", "imported": True} for m in e.get("emails") or []],
+        }
+        if mark:
+            raw["auto_added"] = {**mark, "status": e["status"]}
+            raw["inbox_entry"] = e  # listed again for him if the batch is undone
+        job = Job(
+            company_id=company.id,
+            title=e.get("role") or "Application (role not named in the email)",
+            description=f"Added from your inbox. First email: “{first.get('subject', '')}” ({e['first_at'][:10]}).",
+            source_platform="email",
+            status=JobStatus(e["status"]),
+            raw_payload=raw,
+        )
+        session.add(job)
+        session.flush()
+        created.append({"job_id": job.id, "company": company.name, "title": job.title, "status": e["status"]})
+    return created
+
+
+def import_untracked(keys: list[str] | None = None) -> dict[str, Any]:
+    """Add applications found in the inbox (last sync) to the tracker. ``keys=None`` adds all."""
     from openrole.db.session import session_scope
 
     state = load_state()
     pending = list(state.get("untracked") or [])
     chosen = [e for e in pending if keys is None or e["key"] in set(keys)]
-    created = []
     with session_scope() as session:
-        for e in chosen:
-            company = session.get(Company, e["company_id"]) if e.get("company_id") else None
-            if company is None:
-                domain = e.get("sender_domain") or ""
-                domain = None if any(domain == a or domain.endswith("." + a) for a in ATS_SENDERS) else domain
-                company = upsert_company(session, name=e["company"], domain=domain)
-            first = (e.get("emails") or [{}])[0]
-            job = Job(
-                company_id=company.id,
-                title=e.get("role") or "Application (role not named in the email)",
-                description=f"Added from your inbox. First email: “{first.get('subject', '')}” ({e['first_at'][:10]}).",
-                source_platform="email",
-                status=JobStatus(e["status"]),
-                raw_payload={
-                    "imported_from_inbox": True,
-                    "tracker": {"applied_at": e["first_at"][:10], "applied_detected_from": "email"},
-                    "email_signals": [{**m, "confidence": "strong", "imported": True} for m in e.get("emails") or []],
-                },
-            )
-            session.add(job)
-            session.flush()
-            created.append({"job_id": job.id, "company": company.name, "title": job.title, "status": e["status"]})
+        created = _add_to_tracker(session, chosen)
         session.commit()
     state["untracked"] = [e for e in pending if e not in chosen]
     _save_state(state)
     return {"created": created, "remaining": len(state["untracked"])}
+
+
+_WORD = re.compile(r"[a-z0-9]+")
+
+
+def _title_words(title: str | None) -> frozenset[str]:
+    return frozenset(_WORD.findall(_norm(_bare_role(title or ""))))
+
+
+def _same_title(a: frozenset[str], b: frozenset[str]) -> bool:
+    """One title's words contain the other's ("ML Engineer" / "ML Engineer, Researcher")."""
+    return bool(a) and bool(b) and (a <= b or b <= a)
+
+
+def split_obvious(session, entries: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Inbox applications safe to add without asking, and the ones he should look at.
+
+    Obvious: the email names the role, and no other inbox application or tracked role at that
+    company has the same or a containing title (a confirmation and a rejection that name the role
+    a little differently are probably one application). Role-less emails always wait.
+    """
+    from sqlalchemy import select
+
+    from openrole.db.models import Company, Job
+
+    company_ids: dict[str, set[str]] = defaultdict(set)
+    for company in session.scalars(select(Company)):
+        company_ids[_norm(company.name).strip()].add(company.id)
+    titles: dict[str, list[frozenset[str]]] = defaultdict(list)
+    for company_id, title in session.execute(select(Job.company_id, Job.title)):
+        titles[company_id].append(_title_words(title))
+    obvious, waiting = [], []
+    for e in entries:
+        words = _title_words(e.get("role"))
+        name = _norm(e.get("company") or "").strip()
+        ids = company_ids.get(name, set()) | ({e["company_id"]} if e.get("company_id") else set())
+        siblings = [_title_words(o.get("role")) for o in entries
+                    if o is not e and _norm(o.get("company") or "").strip() == name]
+        tracked = [t for cid in ids for t in titles.get(cid, [])]
+        if not words or not name or any(_same_title(words, other) for other in siblings + tracked):
+            waiting.append(e)
+        else:
+            obvious.append(e)
+    return obvious, waiting
+
+
+def auto_add_obvious(entries: list[dict[str, Any]], *, skip: set[str] | frozenset[str] = frozenset(),
+                     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str]:
+    """Add the obvious inbox applications as one batch. Returns (added, still waiting, batch).
+
+    ``skip``: keys of applications he took back with Undo; they wait for him from then on.
+    """
+    from openrole.db.session import session_scope
+
+    now = datetime.now(timezone.utc)
+    batch = "inbox-" + now.strftime("%Y%m%d-%H%M%S")
+    with session_scope() as session:
+        obvious, waiting = split_obvious(session, [e for e in entries if e.get("key") not in skip])
+        waiting += [e for e in entries if e.get("key") in skip]
+        added = _add_to_tracker(session, obvious, mark={"batch": batch, "at": now.isoformat()})
+        session.commit()
+    return added, waiting, batch
+
+
+def undo_auto_added(batch: str) -> dict[str, Any]:
+    """Remove the roles one auto-add batch created, and list their emails for him again.
+
+    A role he already worked on (status changed, messages or an application record) stays.
+    """
+    from sqlalchemy import func, select
+
+    from openrole.db.models import Application, Job, Outreach
+    from openrole.db.session import session_scope
+
+    restored: list[dict[str, Any]] = []
+    kept = 0
+    with session_scope() as session:
+        for job in session.scalars(select(Job).where(Job.source_platform == "email")):
+            mark = (job.raw_payload or {}).get("auto_added") or {}
+            if mark.get("batch") != batch:
+                continue
+            worked = (
+                job.status.value != mark.get("status")
+                or session.scalar(select(func.count()).select_from(Outreach).where(Outreach.job_id == job.id))
+                or session.scalar(select(func.count()).select_from(Application).where(Application.job_id == job.id))
+            )
+            if worked:
+                kept += 1
+                continue
+            if job.raw_payload.get("inbox_entry"):
+                restored.append(job.raw_payload["inbox_entry"])
+            session.delete(job)
+        session.commit()
+    state = load_state()
+    listed = {e.get("key") for e in state.get("untracked") or []}
+    state["untracked"] = [e for e in restored if e.get("key") not in listed] + list(state.get("untracked") or [])
+    # Never added by itself again: from now on these wait for him in the list.
+    state["no_auto_add"] = sorted(set(state.get("no_auto_add") or []) | {e.get("key") for e in restored})
+    if (state.get("auto_added") or {}).get("batch") == batch:
+        state["auto_added"] = {**state["auto_added"], "undone_at": datetime.now(timezone.utc).isoformat()}
+    _save_state(state)
+    return {"removed": len(restored), "kept": kept}
 
 
 # ------------------------------------------------------------------ entry point
@@ -795,6 +908,12 @@ def sync_inbox(*, apply: bool = True, sources: list[MailSource] | None = None, s
         state = load_state()
         state["account_errors"] = result["account_errors"]
         if not result.get("error"):
+            if get_settings().inbox_auto_add_applications and result["untracked"]:
+                added, result["untracked"], batch = auto_add_obvious(
+                    result["untracked"], skip=set(state.get("no_auto_add") or []))
+                result["auto_added"] = added
+                if added:
+                    state["auto_added"] = {"batch": batch, "at": result["finished_at"], "jobs": added}
             state["untracked"] = result["untracked"]  # for "Add to tracker" (import_untracked)
             state["last_sync_at"] = result["finished_at"]
             state["last_result"] = {k: (len(v) if isinstance(v, list) else v) for k, v in result.items()}

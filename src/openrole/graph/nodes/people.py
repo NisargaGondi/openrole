@@ -265,22 +265,35 @@ def prepare_outreach_node(state: OpenRoleState) -> dict:
             )
         )
         skipped_contacted = sum(1 for c in candidates if c.id in contacted)
-        fresh = [c for c in candidates if c.id not in contacted]
-        # Lowest priority_rank first before the cut: warm contacts (recruiters,
-        # CMU alumni, rank 0) often have no email, and the display order puts
-        # people with an email first.
-        fresh.sort(key=lambda c: c.priority_rank if c.priority_rank is not None else 999)
-        contacts = dedupe_contacts_for_research(fresh[: opts.research_limit * 2])[: opts.research_limit]
+        fresh = dedupe_contacts_for_research([c for c in candidates if c.id not in contacted])
+        # The warmest few reachable people (recruiters, CMU alumni, hiring managers) per role;
+        # the rest wait until those drafts are sent or deleted. See agents/draft_budget.py.
+        # People already drafted stay in: a retry fills their missing channel and the drafting
+        # step keeps their saved drafts (preserve_saved_work).
+        from openrole.agents.draft_budget import choose_people
 
-    if not contacts:
-        reason = (
-            f"Everyone found for this job was already contacted ({skipped_contacted})."
-            if skipped_contacted
-            else "No contacts for this job. Run people discovery first."
-        )
+        contacts, budget = choose_people(session, job_id, fresh, limit=opts.research_limit)
+
+    if not contacts and budget["pending"]:
         return {
             "contact_ids": [],
-            "warnings" if skipped_contacted else "errors": [reason],
+            "warnings": [
+                f"Drafts already wait for {budget['pending']} people at this role. "
+                f"Send or delete them to draft the next {budget['waiting']}."
+            ],
+            "pipeline_stage": "outreach_prep_waiting",
+        }
+    if not contacts:
+        if fresh:
+            reason = (f"None of the {len(fresh)} people found has a working email or LinkedIn URL, "
+                      "or LinkedIn shows them at another company.")
+        elif skipped_contacted:
+            reason = f"Everyone found for this job was already contacted ({skipped_contacted})."
+        else:
+            reason = "No contacts for this job. Run people discovery first."
+        return {
+            "contact_ids": [],
+            "warnings" if fresh or skipped_contacted else "errors": [reason],
             "pipeline_stage": "outreach_prep_empty",
         }
 
@@ -289,6 +302,14 @@ def prepare_outreach_node(state: OpenRoleState) -> dict:
         "pipeline_stage": "outreach_prepared",
         "stages_completed": ["prepare_outreach"],
     }
+    log = []
     if skipped_contacted:
-        out["progress_log"] = [stamp(f"Skipped {skipped_contacted} contact(s) already emailed or messaged")]
+        log.append(stamp(f"Skipped {skipped_contacted} contact(s) already emailed or messaged"))
+    if budget["waiting"]:
+        log.append(stamp(
+            f"Drafting for the warmest {len(contacts)}; {budget['waiting']} more wait until "
+            f"these are sent (up to {budget['per_role']} people per role)"
+        ))
+    if log:
+        out["progress_log"] = log
     return out

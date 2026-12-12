@@ -18,8 +18,8 @@ import {
 } from "@/lib/api";
 
 /**
- * Send queue: every ready draft across active roles, best fits first.
- * OpenRole never sends. "Open in Gmail" pre-fills a compose window you send
+ * Send queue: today's few best drafts first (warm people on the best-fit roles, capped
+ * at the day's target), then every ready draft by role on request. OpenRole never sends. "Open in Gmail" pre-fills a compose window you send
  * yourself; LinkedIn copies the note and opens the profile. Mark each message
  * sent from its own card.
  */
@@ -28,6 +28,7 @@ export default function OutreachQueuePage() {
   const [error, setError] = useState<string | null>(null);
   const [onlyClean, setOnlyClean] = useState(false);
   const [limit, setLimit] = useState(40);
+  const [showAll, setShowAll] = useState(false);
   const [followups, setFollowups] = useState<FollowupsDue | null>(null);
   const [outcomes, setOutcomes] = useState<OutreachOutcomes | null>(null);
 
@@ -71,13 +72,22 @@ export default function OutreachQueuePage() {
       })),
     }));
 
+  const picks = queue?.top_picks ?? [];
+  const today = queue?.today;
+  const pickedIds = new Set(picks.map((p) => p.draft_id));
+  const draftsById = new Map(
+    (queue?.jobs ?? []).flatMap((job) => job.drafts.map((d) => [d.id, d] as const)),
+  );
+
   return (
     <div className="mx-auto max-w-5xl space-y-4 px-4 pb-16">
       <PageHeader
         title="Send queue"
         subtitle={
           queue
-            ? `${queue.draft_count} drafts across ${queue.jobs.length} roles, best fits first.`
+            ? `Today: ${picks.length} to send` +
+              (today?.sent ? ` · ${today.sent} sent today` : "") +
+              ` · ${queue.draft_count} drafts across ${queue.jobs.length} roles`
             : "Loading…"
         }
         actions={
@@ -89,26 +99,34 @@ export default function OutreachQueuePage() {
       />
       {error ? <p className="text-sm text-red-600">{error}</p> : null}
       <InboxSyncBar onFinished={() => void load()} />
-      {outcomes && (
-        <SectionCard title={`Outreach outcomes · Last ${outcomes.window_days} days`}>
-          <ul className="space-y-1 text-xs text-body">
-            {Object.entries(outcomes.channels).map(([channel, counts]) => (
-              <li key={channel}>
-                {channel === "email" ? "Email" : "LinkedIn"} · {counts.sent} recorded sends · {counts.replies} recorded replies
-                {channel === "email" ? ` · ${counts.bounces} bounces · ${counts.confirmed_by_gmail} sends verified by Gmail` : ""}
-                {counts.undated ? ` · ${counts.undated} records lack a send date` : ""}
-              </li>
-            ))}
-          </ul>
-          {outcomes.by_warmth?.length ? (
-            <p className="mt-2 text-xs text-body">
-              <span className="font-medium text-heading">Who answers (all time, per person):</span>{" "}
-              {outcomes.by_warmth.map((g) => `${g.warmth} ${g.replied}/${g.people}`).join(" · ")}
-            </p>
-          ) : null}
-          <p className="mt-2 text-xs text-muted">LinkedIn counts depend on manually recorded activity.</p>
+      {queue && today ? (
+        <SectionCard
+          title={`Today · ${today.sent} of ${today.target} sent`}
+          description={
+            picks.length
+              ? "Recruiters and CMU alumni with current-employer evidence, on your best-fit roles, one or two per company."
+              : today.sent >= today.target
+                ? "Done for today. More drafts are below if you want to keep going."
+                : "No draft passes the checks right now. Fix flagged drafts below, or prepare more roles."
+          }
+        >
+          <div className="space-y-3">
+            {picks.map((p) => {
+              const draft = draftsById.get(p.draft_id);
+              return draft ? (
+                <div key={p.draft_id}>
+                  <p className="mb-1 flex flex-wrap items-baseline gap-x-2 text-xs text-muted">
+                    <span className="font-medium text-heading">{p.company} · {p.title}</span>
+                    {p.warmth ? <WarmthChip label={p.warmth} /> : null}
+                    {p.employment_evidence ? <span>{evidenceLine(p.employment_evidence)}</span> : null}
+                  </p>
+                  <DraftCard draft={draft} onDone={() => { removeDraft(draft.id); void load(); }} onUpdate={(changes) => updateDraft(draft.id, changes)} />
+                </div>
+              ) : null;
+            })}
+          </div>
         </SectionCard>
-      )}
+      ) : null}
       <LegacyRewriteBar onFinished={() => void load()} />
       {followups && (followups.due.length || followups.upcoming.length) ? (
         <SectionCard
@@ -132,6 +150,26 @@ export default function OutreachQueuePage() {
           </div>
         </SectionCard>
       ) : null}
+      {outcomes && (
+        <SectionCard title={`Outreach outcomes · Last ${outcomes.window_days} days`}>
+          <ul className="space-y-1 text-xs text-body">
+            {Object.entries(outcomes.channels).map(([channel, counts]) => (
+              <li key={channel}>
+                {channel === "email" ? "Email" : "LinkedIn"} · {counts.sent} recorded sends · {counts.replies} recorded replies
+                {channel === "email" ? ` · ${counts.bounces} bounces · ${counts.confirmed_by_gmail} sends verified by Gmail` : ""}
+                {counts.undated ? ` · ${counts.undated} records lack a send date` : ""}
+              </li>
+            ))}
+          </ul>
+          {outcomes.by_warmth?.length ? (
+            <p className="mt-2 text-xs text-body">
+              <span className="font-medium text-heading">Who answers (all time, per person):</span>{" "}
+              {outcomes.by_warmth.map((g) => `${g.warmth} ${g.replied}/${g.people}`).join(" · ")}
+            </p>
+          ) : null}
+          <p className="mt-2 text-xs text-muted">LinkedIn counts depend on manually recorded activity.</p>
+        </SectionCard>
+      )}
       {queue &&
       (queue.hidden.no_address ||
         queue.hidden.already_contacted ||
@@ -149,32 +187,13 @@ export default function OutreachQueuePage() {
           .
         </p>
       ) : null}
-      {queue?.top_picks?.length ? (
-        <SectionCard
-          title="Start here"
-          description="Review recruiters and CMU alumni with current-employer evidence. Click a name to open the draft."
-        >
-          <ol className="space-y-1 text-sm">
-            {queue.top_picks.map((p, i) => (
-              <li key={p.draft_id} className="flex flex-wrap items-baseline gap-x-2">
-                <span className="w-4 text-right text-xs text-muted">{i + 1}.</span>
-                <a href={`#draft-${p.draft_id}`} className="font-medium text-heading hover:underline">
-                  {p.contact_name}
-                </a>
-                {p.warmth ? <WarmthChip label={p.warmth} /> : null}
-                <span className="text-xs text-muted">
-                  {p.company} · {p.title} · {p.channel === "email" ? "email" : "LinkedIn"}
-                </span>
-                {p.employment_evidence && (
-                  <p className="w-full pl-6 text-xs text-muted">{p.employment_evidence}</p>
-                )}
-              </li>
-            ))}
-          </ol>
-        </SectionCard>
+      {queue && queue.jobs.length ? (
+        <button type="button" className="text-sm font-medium text-indigo-600 hover:underline" onClick={() => setShowAll((v) => !v)}>
+          {showAll ? "Hide the other drafts" : `Show all drafts by role (${queue.draft_count - pickedIds.size})`}
+        </button>
       ) : null}
-      {queue?.jobs.map((job) => {
-        const drafts = job.drafts.filter((d) => !onlyClean || !d.needs_review);
+      {showAll && queue?.jobs.map((job) => {
+        const drafts = job.drafts.filter((d) => !pickedIds.has(d.id) && (!onlyClean || !d.needs_review));
         if (!drafts.length) return null;
         return (
           <SectionCard
@@ -195,7 +214,7 @@ export default function OutreachQueuePage() {
           </SectionCard>
         );
       })}
-      {queue && limit < Math.min(queue.total_jobs ?? queue.jobs.length, 500) ? (
+      {showAll && queue && limit < Math.min(queue.total_jobs ?? queue.jobs.length, 500) ? (
         <button type="button" className="btn-primary" onClick={() => setLimit((n) => Math.min(n + 40, 500))}>
           Show more roles ({(queue.total_jobs ?? limit) - limit} more)
         </button>
@@ -569,6 +588,78 @@ const STATUS_LABEL: Record<string, string> = {
   rejected: "Rejected",
 };
 
+/** Current-employer evidence as one short line (search snippets carry markdown headings). */
+function evidenceLine(text: string): string {
+  const flat = text.replace(/#+\s*/g, "").replace(/\s+/g, " ").trim();
+  return flat.length > 140 ? `${flat.slice(0, 139)}…` : flat;
+}
+
+/** Applications the inbox sync added by itself (the email named the role), with Undo. */
+function AutoAddedApplications({
+  added,
+  onChanged,
+}: {
+  added: NonNullable<InboxStatus["auto_added"]>;
+  onChanged: (next: InboxStatus) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  const undo = async () => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const res = await api.undoInboxAutoAdd(added.batch);
+      setMsg(
+        `Removed ${res.removed}` +
+          (res.kept ? `; kept ${res.kept} you already worked on` : "") +
+          ". They're listed below for you to decide.",
+      );
+      onChanged(res.status);
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="mt-2 rounded-lg border border-emerald-200/70 bg-emerald-50/40 p-2 text-xs dark:border-emerald-800/50 dark:bg-emerald-950/20">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="font-medium text-heading">
+          {`Added ${added.jobs.length} application${added.jobs.length === 1 ? "" : "s"} from your inbox`}
+        </span>
+        <span className="text-muted">The emails named the role and matched nothing you track · {ago(added.at)}</span>
+        <span className="ml-auto flex gap-2">
+          <button type="button" onClick={() => setOpen(!open)} className="text-muted hover:text-heading">
+            {open ? "Hide" : "Show"}
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void undo()}
+            className="rounded-full border border-slate-300 px-3 py-1 font-medium text-heading hover:bg-white/60 disabled:opacity-60 dark:border-slate-600"
+          >
+            {busy ? "Undoing…" : "Undo"}
+          </button>
+        </span>
+      </div>
+      {open ? (
+        <ul className="mt-2 max-h-60 space-y-0.5 overflow-auto">
+          {added.jobs.map((j) => (
+            <li key={j.job_id}>
+              <a href={`/jobs?job=${encodeURIComponent(j.job_id)}`} className="font-medium text-heading hover:underline">
+                {j.company}
+              </a>
+              {` · ${j.title} · ${STATUS_LABEL[j.status] ?? j.status}`}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {msg ? <p className="mt-1 text-muted">{msg}</p> : null}
+    </div>
+  );
+}
+
 /** Applications found in the inbox that OpenRole never tracked: tick and add. */
 function UntrackedApplications({
   items,
@@ -753,7 +844,10 @@ function InboxSyncBar({ onFinished }: { onFinished: () => void }) {
           </button>
         </span>
       </div>
-      {st.untracked?.length ? <UntrackedApplications items={st.untracked} onChanged={(next) => { setSt(next); onFinished(); }} /> : null}
+      {st.auto_added?.jobs?.length && !st.auto_added.undone_at ? (
+        <AutoAddedApplications added={st.auto_added} onChanged={(next) => { setSt(next); onFinished(); }} />
+      ) : null}
+      {st.untracked?.length ? <UntrackedApplications key={st.untracked.length} items={st.untracked} onChanged={(next) => { setSt(next); onFinished(); }} /> : null}
       {open && r ? (
         <div className="mt-1">
           {list("Replies", r.replies, (i) => `${i.contact} (${i.company}) · ${ago(i.at)}`)}

@@ -9,6 +9,11 @@ application, or prepares drafts by itself (Autopilot after Scout stays behind
 Each step is isolated: a failed Scout still leaves the inbox and follow-up
 sections, and the digest is saved after every step so the Home page shows
 progress even if the run is killed.
+
+Sleep: a run holds the Mac awake until it ends (``caffeinate``), waits for the
+network after a wake, and retries the inbox and networking steps when the
+connection drops. ``catch_up`` (launchd at :00 and :30, and on wake) finishes
+today's run when a step still failed or the Mac slept through the scheduled time.
 """
 
 from __future__ import annotations
@@ -16,6 +21,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import socket
 import subprocess
 import sys
 import threading
@@ -28,6 +34,19 @@ from typing import Any, Callable
 from openrole.config import _REPO_ROOT
 
 _KEEP = 14
+_PLAN = ("scout", "inbox", "interviews", "network", "ready", "followups")
+_PLAN_QUICK = ("inbox", "interviews", "ready", "followups")
+# Steps that need the internet: recorded as failed (for catch_up) when there is none.
+_NEEDS_NETWORK = {"scout", "inbox", "interviews", "network"}
+# Steps retried in the run when the connection drops (a wake, Wi-Fi coming back late).
+_RETRY_STEPS = {"inbox", "network"}
+_RETRY_WAITS = (20, 60)  # seconds before the 2nd and 3rd tries
+_NETWORK_HINTS = (
+    "connection", "timed out", "timeout", "temporarily unavailable", "name resolution",
+    "nodename nor servname", "network is unreachable", "remotedisconnected", "broken pipe", "sslerror",
+)
+CATCH_UP_TRIES = 3
+_CAFFEINATE = "/usr/bin/caffeinate"
 
 
 def _digest_path() -> Path:
@@ -57,6 +76,38 @@ def _save(digest: dict[str, Any]) -> None:
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+# ---------------------------------------------------------------- sleep and network
+
+
+def _stay_awake() -> subprocess.Popen | None:
+    """Keep the Mac from sleeping until this run ends (the hold also ends if this process dies)."""
+    if sys.platform != "darwin" or not os.path.exists(_CAFFEINATE):
+        return None
+    try:  # -i: no idle sleep · -s: no system sleep on power · -w: let go when this process exits
+        return subprocess.Popen([_CAFFEINATE, "-i", "-s", "-w", str(os.getpid())],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        return None
+
+
+def wait_for_network(timeout: float = 120.0) -> bool:
+    """True once Google answers. Wi-Fi can take a minute to come back after a wake."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            socket.create_connection(("www.googleapis.com", 443), timeout=5).close()
+            return True
+        except OSError:
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(5)
+
+
+def is_network_error(error: str) -> bool:
+    low = error.lower()
+    return any(hint in low for hint in _NETWORK_HINTS)
 
 
 # ---------------------------------------------------------------- steps
@@ -95,6 +146,7 @@ def _inbox() -> dict[str, Any]:
         "reply_count": len(result.get("replies", [])),
         "status_change_count": len(result.get("status_changes", [])),
         "untracked_count": len(result.get("untracked", [])),
+        "auto_added_count": len(result.get("auto_added", [])),
         "accounts": result.get("accounts", []),
         "replies": trim(result.get("replies", [])),
         "status_changes": trim(result.get("status_changes", [])),
@@ -217,8 +269,10 @@ def _interviews(limit: int = 2) -> dict[str, Any]:
 
 
 def _followups() -> dict[str, Any]:
+    from openrole.agents.draft_budget import retire_closed_role_drafts
     from openrole.agents.followup_queue import due_followups
 
+    retired = retire_closed_role_drafts()  # unsent drafts on rejected/archived roles, kept in a file
     data = due_followups()
     due = data.get("due") or []
     keep = ("type", "company", "title", "contact_name", "kind", "due_at", "days_overdue", "legacy_template")
@@ -228,6 +282,7 @@ def _followups() -> dict[str, Any]:
         "upcoming_count": len(data.get("upcoming") or []),
         "lapsed": data.get("lapsed", 0),
         "due": [{k: row.get(k) for k in keep if row.get(k) is not None} for row in due[:8]],
+        "retired_drafts": retired,
     }
 
 
@@ -247,6 +302,8 @@ def headline(digest: dict[str, Any]) -> str:
         changes = inbox.get("status_change_count", len(inbox.get("status_changes") or []))
         verb = "" if inbox.get("applied") else " to confirm"
         parts.append(f"{replies} replies, {changes} status updates{verb}")
+        if inbox.get("auto_added_count"):
+            parts.append(f"{inbox['auto_added_count']} applications added from your inbox")
         if inbox.get("untracked_count"):
             parts.append(f"{inbox['untracked_count']} applications to add")
     interviews = steps.get("interviews") or {}
@@ -285,12 +342,14 @@ def _notify(title: str, body: str) -> None:
 
 
 def run_daily(*, skip_scout: bool = False, notify: bool = True, trigger: str = "schedule",
-              max_minutes: float | None = None) -> dict[str, Any]:
+              max_minutes: float | None = None,
+              resume: dict[str, Any] | None = None) -> dict[str, Any]:
     """Run the routine once. Returns the digest (also saved for the Home page).
 
-    ``max_minutes`` is a hard stop for the launchd process only: it records a
-    timeout and exits so a hung board scrape cannot block tomorrow's run. Never
-    pass it inside the API process.
+    ``resume`` is an earlier digest from today: only its failed or missing steps run again (plus
+    the ready and follow-up summaries), into the same digest. ``max_minutes`` is a hard stop for
+    the launchd process only: it records a timeout and exits so a hung board scrape cannot block
+    tomorrow's run. Never pass it inside the API process.
     """
     lock_file = _lock_path()
     lock_file.parent.mkdir(parents=True, exist_ok=True)
@@ -300,12 +359,40 @@ def run_daily(*, skip_scout: bool = False, notify: bool = True, trigger: str = "
     except OSError:
         handle.close()
         return {"skipped": "A daily run is already in progress."}
+    awake = _stay_awake()
+    try:
+        return _run_locked(skip_scout=skip_scout, notify=notify, trigger=trigger,
+                           max_minutes=max_minutes, resume=resume)
+    finally:
+        if awake is not None:
+            awake.terminate()
+        fcntl.flock(handle, fcntl.LOCK_UN)
+        handle.close()
 
-    started = _now()
-    digest: dict[str, Any] = {
-        "run_id": uuid.uuid4().hex[:12], "trigger": trigger, "started_at": started.isoformat(),
-        "status": "running", "steps": {},
-    }
+
+def _run_locked(*, skip_scout: bool, notify: bool, trigger: str, max_minutes: float | None,
+                resume: dict[str, Any] | None) -> dict[str, Any]:
+    if resume:
+        started = datetime.fromisoformat(resume["started_at"])
+        plan = list(resume.get("plan") or _PLAN)
+        steps = dict(resume.get("steps") or {})
+        failed = [name for name in plan if not (steps.get(name) or {}).get("ok")]
+        summaries = ("ready", "followups") if failed else ()
+        todo = [name for name in plan if name in failed or name in summaries]
+        digest: dict[str, Any] = {
+            **resume, "steps": steps, "status": "running",
+            "catch_up_tries": int(resume.get("catch_up_tries") or 0) + 1,
+            "catch_ups": [*(resume.get("catch_ups") or []),
+                          {"at": _now().isoformat(), "steps": failed}],
+        }
+    else:
+        started = _now()
+        plan = list(_PLAN_QUICK if skip_scout else _PLAN)
+        todo = plan
+        digest = {
+            "run_id": uuid.uuid4().hex[:12], "trigger": trigger, "started_at": started.isoformat(),
+            "status": "running", "plan": plan, "steps": {},
+        }
     _save(digest)
 
     if max_minutes:
@@ -323,41 +410,90 @@ def run_daily(*, skip_scout: bool = False, notify: bool = True, trigger: str = "
 
     def step(name: str, fn: Callable[[], dict[str, Any]]) -> None:
         t0 = time.monotonic()
-        try:
-            out = fn() or {}
-            digest["steps"][name] = {"ok": True, **out}
-        except Exception as exc:  # noqa: BLE001 - recorded in the digest, the next step still runs
-            digest["steps"][name] = {"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:300]}"}
+        tries = 1 + (len(_RETRY_WAITS) if name in _RETRY_STEPS else 0)
+        for attempt in range(tries):
+            try:
+                out = fn() or {}
+                digest["steps"][name] = {"ok": True, **out}
+                if attempt:
+                    digest["steps"][name]["retries"] = attempt
+                break
+            except Exception as exc:  # noqa: BLE001 - recorded in the digest, the next step still runs
+                error = f"{type(exc).__name__}: {str(exc)[:300]}"
+                digest["steps"][name] = {"ok": False, "error": error}
+                if attempt + 1 >= tries or not is_network_error(error):
+                    break
+                time.sleep(_RETRY_WAITS[attempt])
+                wait_for_network()
         digest["steps"][name]["seconds"] = round(time.monotonic() - t0, 1)
         _save(digest)
 
+    fns: dict[str, Callable[[], dict[str, Any]]] = {
+        "scout": _scout, "inbox": _inbox, "interviews": _interviews, "network": _network,
+        "ready": lambda: _ready(started), "followups": _followups,
+    }
+    online = wait_for_network() if any(name in _NEEDS_NETWORK for name in todo) else True
+    for name in todo:
+        if name in _NEEDS_NETWORK and not online:
+            digest["steps"][name] = {
+                "ok": False, "error": "No internet connection; tries again on the next wake.", "seconds": 0,
+            }
+            continue
+        step(name, fns[name])
+    finished = all((digest["steps"].get(name) or {}).get("ok") for name in plan)
+    digest["status"] = "done" if finished else "partial"
+    digest["finished_at"] = _now().isoformat()
+    digest["headline"] = headline(digest)
+    _save(digest)
+    if notify:
+        _notify("OpenRole today", digest["headline"])
+    return digest
+
+
+def _local_day(iso: str | None):
     try:
-        if not skip_scout:
-            step("scout", _scout)
-        step("inbox", _inbox)
-        step("interviews", _interviews)
-        if not skip_scout:
-            step("network", _network)
-        step("ready", lambda: _ready(started))
-        step("followups", _followups)
-        digest["status"] = "done" if all(s.get("ok") for s in digest["steps"].values()) else "partial"
-        digest["finished_at"] = _now().isoformat()
-        digest["headline"] = headline(digest)
-        _save(digest)
-        if notify:
-            _notify("OpenRole today", digest["headline"])
-        return digest
-    finally:
-        fcntl.flock(handle, fcntl.LOCK_UN)
-        handle.close()
+        return datetime.fromisoformat(iso or "").astimezone().date()
+    except ValueError:
+        return None
+
+
+def catch_up(*, notify: bool = True, max_minutes: float | None = None,
+             now: datetime | None = None) -> dict[str, Any]:
+    """Finish today's routine when the Mac slept through it or the network dropped mid-run.
+
+    launchd runs this at :00 and :30, and on wake (``com.openrole.daily-catchup``). It does
+    nothing before today's scheduled time or once today's run finished every step; otherwise it
+    runs the routine (if today's never started) or re-runs the steps that failed, at most
+    ``CATCH_UP_TRIES`` times a day.
+    """
+    when = schedule_status().get("time")
+    if not when:
+        return {"skipped": "No daily schedule installed."}
+    local = (now or _now()).astimezone()
+    hour, minute = (int(part) for part in when.split(":"))
+    if local < local.replace(hour=hour, minute=minute, second=0, microsecond=0):
+        return {"skipped": f"Before today's {when} run."}
+    today = [d for d in load_digests() if d.get("trigger") in ("schedule", "catch-up")
+             and _local_day(d.get("started_at")) == local.date()]
+    if not today:
+        return run_daily(notify=notify, trigger="catch-up", max_minutes=max_minutes)
+    last = today[0]
+    if last.get("status") == "done":
+        return {"skipped": "Today's routine already finished."}
+    if int(last.get("catch_up_tries") or 0) >= CATCH_UP_TRIES:
+        return {"skipped": f"Tried {CATCH_UP_TRIES} times today; the Home page shows what failed."}
+    return run_daily(notify=notify, trigger=last.get("trigger") or "schedule",
+                     max_minutes=max_minutes, resume=last)
 
 
 def schedule_status() -> dict[str, Any]:
     """Whether the launchd job is installed, and when it runs."""
     import plistlib
 
-    plist = Path.home() / "Library" / "LaunchAgents" / "com.openrole.daily.plist"
-    out: dict[str, Any] = {"installed": plist.is_file(), "time": None}
+    agents = Path.home() / "Library" / "LaunchAgents"
+    plist = agents / "com.openrole.daily.plist"
+    out: dict[str, Any] = {"installed": plist.is_file(), "time": None,
+                           "catch_up": (agents / "com.openrole.daily-catchup.plist").is_file()}
     if plist.is_file():
         try:
             data = plistlib.loads(plist.read_bytes())

@@ -27,6 +27,7 @@ def _status() -> dict[str, Any]:
         "last_result": state.get("last_result"),
         "account_errors": state.get("account_errors", []),
         "untracked": state.get("untracked", []),
+        "auto_added": state.get("auto_added"),
         **_run,
     }
 
@@ -69,3 +70,15 @@ def inbox_import(body: ImportBody) -> dict[str, Any]:
     from openrole.agents.inbox_sync import import_untracked
 
     return {**import_untracked(body.keys), "status": _status()}
+
+
+class UndoBody(BaseModel):
+    batch: str
+
+
+@router.post("/auto-added/undo")
+def inbox_undo_auto_added(body: UndoBody) -> dict[str, Any]:
+    """Take back the applications one inbox sync added by itself; their emails are listed again."""
+    from openrole.agents.inbox_sync import undo_auto_added
+
+    return {**undo_auto_added(body.batch), "status": _status()}

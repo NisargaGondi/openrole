@@ -45,6 +45,8 @@ export type QueueJob = {
 export type OutreachQueue = {
   jobs: QueueJob[];
   top_picks?: TopPick[];
+  /** First messages to send today, and how many were marked sent today. */
+  today?: { target: number; sent: number };
   draft_count: number;
   total_jobs?: number;
   hidden: { no_address: number; already_contacted: number; not_at_company?: number; undeliverable?: number };
@@ -219,6 +221,13 @@ export type InboxStatus = {
   error: string | null;
   account_errors?: { account: string; error: string }[];
   untracked?: UntrackedApplication[];
+  /** The last batch of applications the sync added by itself (emails that name the role). */
+  auto_added?: {
+    batch: string;
+    at: string;
+    jobs: { job_id: string; company: string; title: string; status: string }[];
+    undone_at?: string;
+  } | null;
 };
 export type UntrackedApplication = {
   key: string;
@@ -475,6 +484,11 @@ export const api = {
     }>(`/api/outreach/${id}/rewrite`, { method: "POST" }),
   inboxStatus: () => request<InboxStatus>("/api/inbox/status"),
   syncInbox: () => request<InboxStatus>("/api/inbox/sync", { method: "POST" }),
+  undoInboxAutoAdd: (batch: string) =>
+    request<{ removed: number; kept: number; status: InboxStatus }>("/api/inbox/auto-added/undo", {
+      method: "POST",
+      body: JSON.stringify({ batch }),
+    }),
   importInbox: (keys: string[] | null) =>
     request<{ created: { job_id: string; company: string; title: string; status: string }[]; remaining: number; status: InboxStatus }>(
       "/api/inbox/import",

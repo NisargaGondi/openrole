@@ -42,6 +42,8 @@ def _isolate_env_from_dotenv(monkeypatch, tmp_path):
     monkeypatch.setenv("DAILY_INBOX_SYNC", "false")
     monkeypatch.setenv("OPENROLE_SKIP_RECOVERY", "1")  # no restart-recovery thread against test DBs
     monkeypatch.setenv("EMPLOYER_SEARCH_PER_RUN", "0")  # no web searches from Scout runs in tests
+    monkeypatch.setenv("SCOUT_AUTO_CLEAN", "false")  # tests/test_role_cleanup.py covers it
+    monkeypatch.setenv("INBOX_AUTO_ADD_APPLICATIONS", "false")  # test_inbox_sync.py turns it on
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'test-openrole.db'}")
     monkeypatch.setenv("OBSIDIAN_VAULT_PATH", str(tmp_path / "vault"))
     monkeypatch.setenv("OBSIDIAN_VAULT_SYNC", "false")
@@ -64,6 +66,9 @@ def _isolate_env_from_dotenv(monkeypatch, tmp_path):
     monkeypatch.setattr(daily, "_digest_path", lambda: tmp_path / "daily_digest.json")
     monkeypatch.setattr(daily, "_lock_path", lambda: tmp_path / "daily.lock")
     monkeypatch.setattr(daily, "_notify", lambda *_a, **_k: None)  # never pop real notifications in tests
+    monkeypatch.setattr(daily, "_stay_awake", lambda: None)  # no caffeinate from tests
+    monkeypatch.setattr(daily, "wait_for_network", lambda *_a, **_k: True)
+    monkeypatch.setattr(daily, "_RETRY_WAITS", (0, 0))
     # No DNS lookups from tests: unknown MX keeps the website domain.
     import openrole.tools.mail_domain as mail_domain
 

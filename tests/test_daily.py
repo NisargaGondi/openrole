@@ -176,3 +176,123 @@ def test_headline_leads_with_people_who_replied():
     digest = {"steps": {"followups": {"ok": True, "due_count": 4, "reply_count": 1},
                         "ready": {"ok": True, "count": 3}}}
     assert daily.headline(digest) == "Answer 1 person who replied · 3 roles ready · 3 follow-ups due"
+
+
+# ---------------------------------------------------------------- sleep, network, catch-up
+
+import os  # noqa: E402
+import sys  # noqa: E402
+from datetime import datetime, timezone  # noqa: E402
+
+REAL_STAY_AWAKE = daily._stay_awake  # captured before conftest swaps in a no-op
+NOON_UTC = datetime(2026, 12, 12, 12, 0).astimezone().astimezone(timezone.utc)  # local noon
+
+
+def _scheduled_at_1111(monkeypatch):
+    monkeypatch.setattr(daily, "schedule_status", lambda: {"installed": True, "time": "11:11"})
+    monkeypatch.setattr(daily, "_now", lambda: NOON_UTC)
+
+
+def test_dropped_connection_is_retried_in_the_run(monkeypatch, stub_steps):
+    calls = []
+
+    def flaky():
+        calls.append(1)
+        if len(calls) == 1:
+            raise ConnectionError("('Connection aborted.', ConnectionResetError(54, 'reset by peer'))")
+        return {"reply_count": 2}
+
+    monkeypatch.setattr(daily, "_inbox", flaky)
+    digest = daily.run_daily(notify=False)
+    assert len(calls) == 2 and digest["status"] == "done"
+    assert digest["steps"]["inbox"]["ok"] is True and digest["steps"]["inbox"]["retries"] == 1
+
+
+def test_other_errors_are_not_retried(monkeypatch, stub_steps):
+    calls = []
+    def expired():
+        calls.append(1)
+        raise RuntimeError("invalid_grant")
+
+    monkeypatch.setattr(daily, "_inbox", expired)
+    assert daily.run_daily(notify=False)["status"] == "partial"
+    assert len(calls) == 1
+
+
+def test_no_internet_leaves_online_steps_for_catch_up(monkeypatch, stub_steps):
+    monkeypatch.setattr(daily, "wait_for_network", lambda *_a, **_k: False)
+    monkeypatch.setattr(daily, "_inbox", lambda: pytest.fail("needs the internet"))
+    digest = daily.run_daily(notify=False)
+    assert stub_steps == ["ready", "followups"] and digest["status"] == "partial"
+    for name in ("scout", "inbox", "interviews", "network"):
+        step = digest["steps"][name]
+        assert step["ok"] is False and "No internet" in step["error"]
+
+
+def test_catch_up_reruns_only_what_failed_into_the_same_digest(monkeypatch, stub_steps):
+    _scheduled_at_1111(monkeypatch)
+    calls = []
+
+    def asleep_then_awake():
+        calls.append(1)
+        if len(calls) <= 3:  # the run's first try and both retries
+            raise ConnectionError("('Connection aborted.', ConnectionResetError(54))")
+        return {"reply_count": 1}
+
+    monkeypatch.setattr(daily, "_inbox", asleep_then_awake)
+    first = daily.run_daily(notify=False)
+    assert first["status"] == "partial" and len(calls) == 3
+    stub_steps.clear()
+
+    again = daily.catch_up(notify=False)
+    assert again["run_id"] == first["run_id"] and again["status"] == "done"
+    assert stub_steps == ["ready", "followups"]  # Scout and networking worked: not run again
+    assert again["catch_up_tries"] == 1 and again["catch_ups"][0]["steps"] == ["inbox"]
+    assert len(daily.load_digests()) == 1
+    assert daily.catch_up(notify=False) == {"skipped": "Today's routine already finished."}
+
+
+def test_catch_up_runs_a_missed_day_only_after_its_time(monkeypatch, stub_steps):
+    _scheduled_at_1111(monkeypatch)
+    monkeypatch.setattr(daily, "_inbox", lambda: {"reply_count": 0})
+    early = datetime(2026, 12, 12, 9, 0).astimezone()
+    assert daily.catch_up(notify=False, now=early) == {"skipped": "Before today's 11:11 run."}
+    assert stub_steps == []
+
+    missed = daily.catch_up(notify=False)
+    assert missed["trigger"] == "catch-up" and missed["status"] == "done"
+    assert stub_steps == ["scout", "network", "ready", "followups"]
+
+
+def test_catch_up_stops_after_three_tries(monkeypatch, stub_steps):
+    _scheduled_at_1111(monkeypatch)
+    def expired():
+        raise RuntimeError("invalid_grant")
+
+    monkeypatch.setattr(daily, "_inbox", expired)
+    daily.run_daily(notify=False)
+    for _ in range(daily.CATCH_UP_TRIES):
+        assert daily.catch_up(notify=False)["status"] == "partial"
+    assert daily.catch_up(notify=False)["skipped"].startswith("Tried 3 times today")
+
+
+def test_run_holds_the_mac_awake_until_it_ends(monkeypatch, stub_steps):
+    events = []
+
+    class Hold:
+        def terminate(self):
+            events.append("released")
+
+    monkeypatch.setattr(daily, "_stay_awake", lambda: events.append("held") or Hold())
+    monkeypatch.setattr(daily, "_inbox", lambda: events.append("inbox") or {})
+    daily.run_daily(notify=False)
+    assert events[0] == "held" and "inbox" in events and events[-1] == "released"
+
+
+def test_stay_awake_is_caffeinate_tied_to_this_process(monkeypatch):
+    seen = []
+    monkeypatch.setattr(daily.sys, "platform", "darwin")
+    monkeypatch.setattr(daily, "_CAFFEINATE", sys.executable)
+    monkeypatch.setattr(daily.subprocess, "Popen", lambda args, **_kw: seen.append(args) or "hold")
+    assert REAL_STAY_AWAKE() == "hold"
+    assert seen == [[sys.executable, "-i", "-s", "-w", str(os.getpid())]]

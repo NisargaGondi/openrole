@@ -676,6 +676,10 @@ def run_warm_batch(*, max_companies: int, unsearched_only: bool, draft: bool, dr
                     + (f" | linked {len(result['linked'])}" if result["linked"] else ""))
         new_ids = [a["id"] for a in result["added"] if a.get("id")]
         if draft and new_ids and not dry_run:
+            from openrole.agents.draft_budget import room_for
+
+            new_ids = room_for(job_id, new_ids)
+        if draft and new_ids and not dry_run:
             try:
                 summary["drafted"] += research_and_draft(job_id, new_ids)
             except Exception as exc:  # noqa: BLE001 - keep going with the next company

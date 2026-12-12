@@ -375,3 +375,82 @@ def test_unanswered_reply_is_not_marked_answered():
     sync_inbox(apply=True, sources=[_mailbox()])
     with session_scope() as s:
         assert "reply_answered_at" not in s.get(Outreach, outs["ana"]).validation_notes
+
+
+def _auto_add_on(monkeypatch):
+    from openrole.config import get_settings
+
+    monkeypatch.setenv("INBOX_AUTO_ADD_APPLICATIONS", "true")
+    get_settings.cache_clear()
+
+
+def test_obvious_applications_are_added_by_themselves_and_undo_sticks(monkeypatch):
+    from openrole.agents.inbox_sync import load_state, undo_auto_added
+
+    _auto_add_on(monkeypatch)
+    _seed()
+    box = FakeMailbox([
+        _msg("p1", "no-reply@workablemail.com", "Thanks for applying to Pensar",
+             "We received your application for AI Security Engineer.", name="Workable", hours_ago=30),
+        _msg("o1", "no-reply@ashbyhq.com", "Thank you for applying to Orbit",
+             "Thanks for your interest in Orbit. We will review your application.",
+             name="Orbit Hiring Team", hours_ago=10),
+    ])
+    result = sync_inbox(apply=True, sources=[box])
+    added = [(a["company"], a["status"]) for a in result["auto_added"]]
+    assert added == [("Pensar", "applied")]
+    assert [e["company"] for e in result["untracked"]] == ["Orbit"]  # no role named: he decides
+    batch = load_state()["auto_added"]["batch"]
+    with session_scope() as s:
+        job = s.query(Job).filter(Job.source_platform == "email").one()
+        assert job.status == JobStatus.APPLIED and job.raw_payload["auto_added"]["batch"] == batch
+
+    assert undo_auto_added(batch) == {"removed": 1, "kept": 0}
+    assert {e["company"] for e in load_state()["untracked"]} == {"Pensar", "Orbit"}
+    assert load_state()["auto_added"]["undone_at"]
+    again = sync_inbox(apply=True, sources=[box])  # the same email is not added again
+    assert again["auto_added"] == [] and {e["company"] for e in again["untracked"]} == {"Pensar", "Orbit"}
+    with session_scope() as s:
+        assert s.query(Job).filter(Job.source_platform == "email").count() == 0
+
+
+def test_undo_keeps_a_role_he_already_worked_on(monkeypatch):
+    from openrole.agents.inbox_sync import load_state, undo_auto_added
+
+    _auto_add_on(monkeypatch)
+    _seed()
+    box = FakeMailbox([
+        _msg("p1", "no-reply@workablemail.com", "Thanks for applying to Pensar",
+             "We received your application for AI Security Engineer.", name="Workable", hours_ago=30),
+    ])
+    sync_inbox(apply=True, sources=[box])
+    with session_scope() as s:
+        s.query(Job).filter(Job.source_platform == "email").one().status = JobStatus.INTERVIEWING
+    assert undo_auto_added(load_state()["auto_added"]["batch"]) == {"removed": 0, "kept": 1}
+
+
+def test_look_alike_titles_wait_for_him():
+    from openrole.agents.inbox_sync import split_obvious
+
+    init_db()
+    with session_scope() as s:
+        acme = Company(name="Acme")
+        s.add(acme)
+        s.flush()
+        s.add(Job(company_id=acme.id, title="Machine Learning Engineer", description="x",
+                  status=JobStatus.APPLIED))
+        s.flush()
+
+        def entry(company, role):
+            return {"key": f"{company}::{role}", "company": company, "company_id": None, "role": role,
+                    "status": "applied", "first_at": "2026-12-01T10:00:00+00:00", "emails": []}
+
+        entries = [
+            entry("Acme", "2026 Intern - Machine Learning Engineer"),  # contains a tracked title
+            entry("Beta", "AI Engineer I"), entry("Beta", "AI Engineer II"),  # different levels: both fine
+            entry("Gamma", "Data Scientist"), entry("Gamma", "Data Scientist, Ads"),  # one application
+            entry("Delta", None),  # no role named
+        ]
+        obvious, waiting = split_obvious(s, entries)
+    assert [e["role"] for e in obvious] == ["AI Engineer I", "AI Engineer II"]
+    assert len(waiting) == 4

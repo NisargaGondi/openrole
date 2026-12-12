@@ -364,6 +364,14 @@ class Settings(BaseSettings):
     # (too long, copied from a colleague's note), keeping a rewrite only if it
     # has fewer problems. 0 turns it off. Nothing is sent.
     draft_cleanup_daily_max: int = Field(default=20, alias="DRAFT_CLEANUP_DAILY_MAX")
+    # Drafts go to this many people per role at a time, warmest first (recruiters, CMU alumni,
+    # hiring managers); the next people are drafted once those drafts are sent or deleted.
+    outreach_people_per_role: int = Field(default=3, alias="OUTREACH_PEOPLE_PER_ROLE")
+    # The Send queue's Today list: first messages to send a day.
+    outreach_daily_target: int = Field(default=10, alias="OUTREACH_DAILY_TARGET")
+    # Inbox sync adds applications whose emails name the role (and match nothing already
+    # tracked) by itself, as one undoable batch; role-less or look-alike ones wait for him.
+    inbox_auto_add_applications: bool = Field(default=True, alias="INBOX_AUTO_ADD_APPLICATIONS")
     # When the API starts, resume (once) preparations a restart cut off in the
     # last 12 hours, from the first unfinished stage. Off: they wait for Retry.
     pipeline_auto_resume: bool = Field(default=True, alias="PIPELINE_AUTO_RESUME")
@@ -371,6 +379,9 @@ class Settings(BaseSettings):
     # LinkedIn copies) on the employer's own board or careers site, so the
     # shortlist judges the real posting. About 2-3 web searches per role; 0 = off.
     employer_search_per_run: int = Field(default=25, alias="EMPLOYER_SEARCH_PER_RUN")
+    # After each Scout run, archive Discovered roles that don't fit (ruled out, 2+ years too senior,
+    # off target, old weak matches) as one undoable batch. Roles with work started always stay.
+    scout_auto_clean: bool = Field(default=True, alias="SCOUT_AUTO_CLEAN")
     autopilot_max_age_days: int = Field(default=21, alias="AUTOPILOT_MAX_AGE_DAYS")
     autopilot_after_scout: bool = Field(default=False, alias="AUTOPILOT_AFTER_SCOUT")
 

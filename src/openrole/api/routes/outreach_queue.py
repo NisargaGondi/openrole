@@ -14,6 +14,8 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import select, update
 
+from openrole.agents import draft_budget
+from openrole.config import get_settings
 from openrole.db.models import Contact, Job, JobStatus, Outreach, OutreachChannel, OutreachStatus
 from openrole.db.session import session_scope
 from openrole.integrations.gmail_client import gmail_compose_url
@@ -41,31 +43,8 @@ def _job_rank(job: Job) -> float:
 
 _WARMTH_BONUS = {0: 30, 1: 20, 2: 10, 3: 5, 4: 0, 5: 0}
 TOP_PICKS = 8
-
-
-def warmth(meta: dict[str, Any] | None, title: str | None) -> tuple[int, str]:
-    """(rank, label): lower rank = more likely to answer.
-
-    Measured on his sends (Dec 2026): a recruiter for the role answered 1 of 4,
-    an executive 1 of 21, team engineers 0 of 66. CMU alumni share his school.
-    """
-    from openrole.agents.warm_contacts import recruiter_kind
-
-    meta = meta or {}
-    tier = str(meta.get("tier") or "")
-    alum = bool(meta.get("is_cmu_alumni"))
-    kind = meta.get("recruiter_kind") or recruiter_kind(title)
-    if kind or tier in ("ROLE_RECRUITER", "GENERAL_RECRUITER"):
-        label = {"early_career": "University recruiter", "technical": "Technical recruiter"}.get(kind or "", "Recruiter")
-        rank = 0 if kind in ("early_career", "technical") or tier == "ROLE_RECRUITER" else 1
-        return rank, label + (" · CMU alum" if alum else "")
-    if alum:
-        return 0, "CMU alum"
-    return {
-        "HIRING_MANAGER": (2, "Hiring manager"),
-        "EXECUTIVE": (3, "Executive"),
-        "TEAM_ENGINEER": (4, "Engineer"),
-    }.get(tier, (5, ""))
+# Who answers (his sends, Dec 2026): recruiters 1 of 4, executives 1 of 21, engineers 0 of 66.
+warmth = draft_budget.warmth
 
 
 def top_picks(groups: list[dict[str, Any]], limit: int = TOP_PICKS) -> list[dict[str, Any]]:
@@ -220,14 +199,18 @@ def outreach_queue(
                     "created_at": outreach.created_at.isoformat() if outreach.created_at else None,
                 }
             )
+        sent = draft_budget.sent_today(session)
     ordered = sorted(groups.values(), key=lambda g: (-g["rank"], g["job_id"]))[:limit_jobs]
     for g in ordered:
         g["drafts"].sort(
             key=lambda d: (d["warmth_rank"], d["needs_review"], d["channel"] != "email", d["contact_name"] or "")
         )
+    target = max(0, int(get_settings().outreach_daily_target))
     return {
         "jobs": ordered,
-        "top_picks": top_picks(ordered),
+        # Today: the warmest drafts on the best roles, up to the day's target less today's sends.
+        "top_picks": top_picks(ordered, limit=max(0, target - sent)),
+        "today": {"target": target, "sent": sent},
         "draft_count": sum(len(g["drafts"]) for g in ordered),
         "total_jobs": len(groups),
         "hidden": hidden,

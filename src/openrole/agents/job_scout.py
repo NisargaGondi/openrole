@@ -925,6 +925,22 @@ def _run_job_scout_impl(
                     _progress(f"Employer postings found for board copies: {recovered}")
         except Exception as exc:  # noqa: BLE001
             report.warnings.append(f"employer search: {exc}")
+        # Keep the board to roles that fit (after the employer search, which can verify roles):
+        # one undoable batch, see openrole.agents.role_cleanup.
+        if get_settings().scout_auto_clean:
+            try:
+                from openrole.agents.role_cleanup import auto_clean
+
+                cleaned = auto_clean()
+                if cleaned["archived"]:
+                    note = (
+                        f"Archived {cleaned['archived']} role(s) that don't fit {cleaned['by_reason']} "
+                        f"(undo: scripts/archive_irrelevant_roles.py --undo {cleaned['batch']})"
+                    )
+                    _progress(note)
+                    report.warnings.append(note)
+            except Exception as exc:  # noqa: BLE001
+                report.warnings.append(f"auto-clean: {exc}")
 
     do_notion = sync_notion if sync_notion is not None else notion_configured()
     do_sheets = sync_sheets if sync_sheets is not None else True
