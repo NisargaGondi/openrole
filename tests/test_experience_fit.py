@@ -74,3 +74,46 @@ def test_posting_start_and_degree_alternatives_use_source_requirements():
     assert assess("<h2>Requirements</h2><p>Deep experience building and operating distributed training systems.</p>").status == "needs_evidence"
     assert assess("<h2>Requirements</h2><p>Python.</p><h2>Nice to Have</h2><p>Deep understanding of GPU architecture.</p>").status == "shortlist"
     assert assess("<h2>Responsibilities</h2><p>Maintain services.</p><h2>We're looking for someone who has:</h2><p>Strong background in embedded software development.</p>").status == "needs_evidence"
+
+
+def test_requirements_after_a_responsibilities_section_are_read():
+    """Postings follow "What you'll do" with headings like "What you have"; those lines count."""
+    from openrole.agents.experience_fit import experience_requirements
+
+    posting = (
+        "<h2>About us</h2><p>We have a 25+ year track record of innovation.</p>"
+        "<h2>What You'll Do</h2><ul><li>Build training infrastructure</li></ul>"
+        "<h2>What you have</h2><ul><li>7+ years of experience as an engineer in ML infra</li></ul>"
+        "<h2>Benefits</h2><ul><li>Health insurance</li><li>Sabbatical after 5+ years</li></ul>"
+    )
+    assert [n for n, _ in experience_requirements(posting)] == [7]
+    years = parse_required_experience_years
+    assert years("5+ years of demonstrable experience as a Security Engineer") == 5
+    assert years("You are a senior engineer (5+ years) who has shipped") == 5
+    assert years("2-8+ years of experience in ML or a strong recent graduate") == 2
+
+
+def test_clearance_wordings_and_phd_options():
+    from openrole.agents.shortlist import assess_shortlist
+    from openrole.config import get_settings
+
+    settings = get_settings().model_copy(update={"candidate_years_experience": 2})
+
+    def status(lines):
+        text = "<h2>Requirements</h2><ul>" + "".join(f"<li>{line}</li>" for line in lines) + "</ul>"
+        return assess_shortlist(
+            title="Software Engineer",
+            description=text,
+            locations=["Costa Mesa, CA"],
+            raw={},
+            settings=settings,
+        ).status
+
+    for line in [
+        "Top Secret SCI security clearance",
+        "Eligibility and willingness to obtain a US Security clearance",
+        "Ability to obtain a Secret-level clearance",
+    ]:
+        assert status(["BS in Computer Science", line]) == "ineligible", line
+    assert status(["BS in Computer Science", "No security clearance required"]) != "ineligible"
+    assert status(["BS or MS in Computer Science,", "or PhD in a relevant field"]) != "ineligible"

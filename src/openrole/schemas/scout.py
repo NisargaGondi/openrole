@@ -32,6 +32,7 @@ class ScoutRunReport(BaseModel):
     discovered: int = 0
     discovery_budget_used: int = 0
     ingested_new: int = 0
+    evaluated: int = 0  # new roles given a Qualify score this run
     updated_existing: int = 0
     skipped_low_score: int = 0
     skipped_not_software: int = 0

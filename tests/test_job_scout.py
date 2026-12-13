@@ -499,3 +499,57 @@ def test_handshake_startup_failure_keeps_other_sources_results(monkeypatch, isol
     )
     assert report.ingested_new == 1
     assert any('Handshake unavailable' in error for error in report.errors)
+
+
+def test_scout_gives_its_new_roles_a_qualify_score_when_enabled(monkeypatch, isolated_db):
+    from openrole.agents import job_evaluate
+
+    scored = []
+
+    def fake_evaluate(job_id):
+        scored.append(job_id)
+        return {"score": 4.1, "hard_stops": []}
+
+    def posting(job_key: str) -> ParsedJob:
+        return _sample_job("Machine Learning Engineer").model_copy(
+            update={"source_url": f"https://www.indeed.com/viewjob?jk={job_key}"}
+        )
+
+    batches = iter([
+        [posting("q1"), posting("q2")],
+        [posting("q1"), posting("q2")],
+        [posting("q3"), posting("q4")],
+    ])
+    monkeypatch.setattr(job_evaluate, "evaluate_job", fake_evaluate)
+    monkeypatch.setattr(
+        "openrole.agents.job_scout.load_scout_context",
+        lambda **_: _scout_profile("Machine Learning Engineer. PyTorch, LLM."),
+    )
+    current = {"rows": []}
+    monkeypatch.setattr(
+        "openrole.agents.job_scout.jobspy_client.search_jobs_bounded",
+        _indeed_only_fn(lambda **_: list(current["rows"])),
+    )
+    monkeypatch.setattr("openrole.agents.job_scout.batch_prepare_scout_jobs", _mock_batch_prepare)
+    kwargs = dict(
+        search_terms=["machine learning engineer"], min_score=0, include_ats_boards=False,
+        include_career_sites=False, include_handshake=False, include_tavily=False,
+        sync_notion=False, sync_sheets=False, require_opt_mention=False,
+    )
+
+    current["rows"] = next(batches)
+    run_job_scout(**kwargs, dry_run=True)
+    assert scored == []  # a dry run saves and scores nothing
+
+    current["rows"] = next(batches)
+    report = run_job_scout(**kwargs)  # SCOUT_AUTO_EVALUATE is off in tests
+    assert report.ingested_new == 2 and report.evaluated == 0 and scored == []
+
+    monkeypatch.setenv("SCOUT_AUTO_EVALUATE", "true")
+    clear_settings_cache()
+    current["rows"] = next(batches)
+    progress = []
+    report = run_job_scout(**kwargs, on_progress=progress.append)
+    assert report.ingested_new == 2
+    assert len(scored) == 2 and report.evaluated == 2  # both postings, not one per title
+    assert "Qualify: scored 2 new role(s), 2 at 4.0+, 0 with a dealbreaker" in progress

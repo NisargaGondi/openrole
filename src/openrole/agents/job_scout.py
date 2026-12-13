@@ -155,6 +155,7 @@ def _run_job_scout_impl(
     pending: list[PendingScoutJob] = []
     seen_posting_keys: set[str] = set()
     ingested_roles: dict[tuple[str, str], dict] = {}
+    new_job_ids: list[str] = []  # every role saved this run (ingested_roles keeps one per title)
     resighted_urls: dict[str, dict[str, Any]] = {}
     pending_urls_by_key: dict[str, str] = {}
     # normalized URL → source tags (union when dual-scout finds the same posting)
@@ -832,6 +833,7 @@ def _run_job_scout_impl(
             continue
         if is_new:
             report.ingested_new += 1
+            new_job_ids.append(job.id)
             if jd_missing(hit.parsed.description):
                 thin_jd_ids.append(job.id)
             ingested_roles.setdefault(
@@ -941,6 +943,27 @@ def _run_job_scout_impl(
                     report.warnings.append(note)
             except Exception as exc:  # noqa: BLE001
                 report.warnings.append(f"auto-clean: {exc}")
+        # Qualify-score the new roles (fit 1-5 + report) so the Jobs list can sort by it;
+        # roles the archive rules just removed are skipped.
+        if get_settings().scout_auto_evaluate and new_job_ids:
+            try:
+                from openrole.agents.job_evaluate import evaluate_many, roles_to_evaluate
+
+                to_score = roles_to_evaluate(new_job_ids)
+                if to_score:
+                    _progress(f"Qualify: scoring {len(to_score)} new role(s)…")
+                    scored = evaluate_many(to_score, on_progress=_progress, progress_every=25)
+                    report.evaluated = scored["scored"]
+                    note = (
+                        f"Qualify: scored {scored['scored']} new role(s), "
+                        f"{scored['strong']} at 4.0+, {scored['dealbreakers']} with a dealbreaker"
+                    )
+                    if scored["failed"]:
+                        note += f"; {scored['failed']} failed (batch_evaluate_jobs.py retries)"
+                        report.warnings.append(note)
+                    _progress(note)
+            except Exception as exc:  # noqa: BLE001
+                report.warnings.append(f"qualify: {exc}")
 
     do_notion = sync_notion if sync_notion is not None else notion_configured()
     do_sheets = sync_sheets if sync_sheets is not None else True

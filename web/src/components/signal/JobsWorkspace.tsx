@@ -17,7 +17,7 @@ import {
   normalizeArtifactKey,
   type JobArtifactKey,
 } from "@/lib/jobArtifacts";
-import { filterAndSortJobs, JOB_SORT_OPTIONS, type JobSortKey } from "@/lib/jobSort";
+import { evalDealbreakers, filterAndSortJobs, JOB_SORT_OPTIONS, type JobSortKey } from "@/lib/jobSort";
 import {
   jobKanbanColumn,
   JOB_PIPELINE_FILTERS,
@@ -43,19 +43,28 @@ function EvalScore({ job }: { job: Job }) {
   const raw = job.evaluation?.score ?? job.evaluation?.machine_summary?.score;
   if (raw == null || !Number.isFinite(Number(raw))) return null;
   const n = Number(raw);
+  const stops = evalDealbreakers(job);
+  const decision = job.evaluation?.machine_summary?.final_decision;
   return (
     <span
-      title="Qualify fit score"
+      title={
+        stops.length
+          ? `Qualify fit score · dealbreaker: ${stops[0]}`
+          : `Qualify fit score${decision ? ` · ${decision}` : ""}`
+      }
       className={cn(
         "inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-bold tabular-nums",
-        n >= 4
-          ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300"
-          : n >= 3.5
-            ? "bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300"
-            : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300",
+        stops.length
+          ? "bg-rose-100 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300"
+          : n >= 4
+            ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300"
+            : n >= 3.5
+              ? "bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300"
+              : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300",
       )}
     >
       {n.toFixed(1)}
+      {stops.length ? " ✕" : ""}
     </span>
   );
 }

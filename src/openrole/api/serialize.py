@@ -48,6 +48,8 @@ def _slim_resume_analyses(analyses: Any) -> dict[str, dict[str, Any]] | None:
 def _slim_evaluation(evaluation: Any) -> dict[str, Any] | None:
     if not isinstance(evaluation, dict) or not evaluation:
         return None
+    summary = evaluation.get("machine_summary")
+    decision = summary.get("final_decision") if isinstance(summary, dict) else None
     return {
         "score": evaluation.get("score"),
         "triage": evaluation.get("triage"),
@@ -55,6 +57,9 @@ def _slim_evaluation(evaluation: Any) -> dict[str, Any] | None:
         "evaluated_at": evaluation.get("evaluated_at"),
         "error": evaluation.get("error"),
         "source": evaluation.get("source"),
+        # The Jobs list sorts dealbreakers last and shows them on the score badge.
+        "hard_stops": list(evaluation.get("hard_stops") or [])[:3],
+        "machine_summary": {"final_decision": decision} if decision else None,
     }
 
 

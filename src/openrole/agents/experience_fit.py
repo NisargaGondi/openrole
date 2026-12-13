@@ -25,6 +25,22 @@ _YEARS_PATTERNS = (
         rf"\b(?:minimum(?: of)?|min\.|at least|required)\s+(?P<minimum>\d{{1,2}})\s*\+?\s*{_YEARS}\b",
         re.I,
     ),
+    # "5+ years of demonstrable experience as a Security Engineer": any short phrase
+    # before "experience"
+    re.compile(
+        rf"(?<![\w.])(?P<minimum>\d{{1,2}})(?:\s*\+?\s*(?:[-–—]|to)\s*\d{{1,2}})?"
+        rf"\s*\+?\s*{_YEARS}\s+of\s+(?:[\w/&'’-]+\s+){{0,4}}?(?:experience|exp)\b",
+        re.I,
+    ),
+    # "a senior engineer (5+ years)", "5+ years, with a background in ...": a plus sign means
+    # a minimum
+    # (not the top of a range: "2-8+ years" is a 2-year minimum)
+    re.compile(
+        rf"(?<![\w.$\-–—])(?<!to )(?P<minimum>\d{{1,2}})\s*\+\s*{_YEARS}\b"
+        r"(?!\s+(?:old|ago|track record|history|legacy|in business|"
+        r"of (?:history|innovation|growth)))",
+        re.I,
+    ),
     # "typically 5+ years", "5+ years, or equivalent experience"
     re.compile(rf"\b(?:typically|usually|generally|normally)\s+(?P<minimum>\d{{1,2}})\s*\+?\s*{_YEARS}\b", re.I),
     re.compile(rf"(?<![\w.])(?P<minimum>\d{{1,2}})\s*\+\s*{_YEARS},?\s+or\s+(?:equivalent|comparable)\b", re.I),
@@ -46,6 +62,25 @@ _OTHER_SECTION = re.compile(
     r"^\s*(?:benefits|compensation|about us|about the company|responsibilities|what you(?:['’]ll| will) do|"
     r"our commitment|equal opportunity|pay transparency)\s*[:.]?\s*$", re.I,
 )
+# Sections that describe the job or company rather than the candidate. They end at the next
+# heading: postings follow "What you'll do" with "What you have", "About you", "Experience:"...
+# headings the list above doesn't know, and those requirements used to be skipped (years,
+# clearance, PhD and sponsorship checks all read these lines).
+_CONTEXT_SECTION = re.compile(
+    r"^\s*(?:about us|about the company|responsibilities|what you(?:['’]ll| will) do)"
+    r"\s*[:.]?\s*$",
+    re.I,
+)
+
+
+def _looks_like_heading(line: str) -> bool:
+    """A short label line such as "What you have" or "Experience:" (no digits, not a sentence)."""
+    words = line.split()
+    if not words or len(words) > 7 or len(line) > 60 or re.search(r"\d", line):
+        return False
+    if not line[:1].isupper():
+        return False
+    return line.rstrip().endswith((":", "?")) or not re.search(r"[.,;!]", line)
 _OPTIONAL_LINE = re.compile(
     r"\b(?:preferred|nice to have|bonus|a plus|desirable|not required|ideally)\b", re.I,
 )
@@ -69,12 +104,16 @@ def requirement_lines(text: str) -> list[str]:
 def required_lines(text: str) -> list[str]:
     """Omit preferred sections and compensation from requirement checks."""
     optional = False
+    context = False  # inside "What you'll do" / "About us": ends at the next heading
     lines = []
     for line in requirement_lines(text):
         if _REQUIRED.fullmatch(line):
-            optional = False
+            optional = context = False
         elif _PREFERRED.fullmatch(line) or _OTHER_SECTION.fullmatch(line):
             optional = True
+            context = bool(_CONTEXT_SECTION.fullmatch(line))
+        elif context and _looks_like_heading(line):
+            optional = context = False
         elif not optional:
             # An optional clause must not hide a preceding required clause.
             lines.extend(

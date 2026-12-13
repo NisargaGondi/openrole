@@ -382,6 +382,10 @@ class Settings(BaseSettings):
     # After each Scout run, archive Discovered roles that don't fit (ruled out, 2+ years too senior,
     # off target, old weak matches) as one undoable batch. Roles with work started always stay.
     scout_auto_clean: bool = Field(default=True, alias="SCOUT_AUTO_CLEAN")
+    # Give each role Scout saves a Qualify score (fit 1-5 + report; one model call, about
+    # 10 s) so the Jobs list can sort by it. EVALUATE_WORKERS calls run at a time.
+    scout_auto_evaluate: bool = Field(default=True, alias="SCOUT_AUTO_EVALUATE")
+    evaluate_workers: int = Field(default=6, alias="EVALUATE_WORKERS")
     autopilot_max_age_days: int = Field(default=21, alias="AUTOPILOT_MAX_AGE_DAYS")
     autopilot_after_scout: bool = Field(default=False, alias="AUTOPILOT_AFTER_SCOUT")
 

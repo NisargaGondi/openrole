@@ -43,6 +43,7 @@ def _isolate_env_from_dotenv(monkeypatch, tmp_path):
     monkeypatch.setenv("OPENROLE_SKIP_RECOVERY", "1")  # no restart-recovery thread against test DBs
     monkeypatch.setenv("EMPLOYER_SEARCH_PER_RUN", "0")  # no web searches from Scout runs in tests
     monkeypatch.setenv("SCOUT_AUTO_CLEAN", "false")  # tests/test_role_cleanup.py covers it
+    monkeypatch.setenv("SCOUT_AUTO_EVALUATE", "false")  # test_evaluate_batch.py, test_job_scout.py
     monkeypatch.setenv("INBOX_AUTO_ADD_APPLICATIONS", "false")  # test_inbox_sync.py turns it on
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'test-openrole.db'}")
     monkeypatch.setenv("OBSIDIAN_VAULT_PATH", str(tmp_path / "vault"))

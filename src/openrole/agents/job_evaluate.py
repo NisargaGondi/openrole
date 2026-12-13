@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable, Iterable
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from typing import Any
 
 from langchain_core.messages import HumanMessage, SystemMessage
+from sqlalchemy import select
 
 from openrole.config import get_settings
-from openrole.db.models import Job
-from openrole.db.repository import save_job_evaluation, save_job_liveness
+from openrole.db.models import Job, JobStatus
+from openrole.db.repository import job_is_ui_visible, save_job_evaluation, save_job_liveness
 from openrole.db.session import session_scope
 from openrole.integrations.career_ops_bridge import CareerOpsBridgeError, check_liveness
 from openrole.llm import get_chat_model
@@ -399,3 +402,115 @@ def _render_short_report(
         f"## Hard stops\n{stops}\n\n"
         f"## Next action\n{summary.next_action or '(none)'}\n"
     )
+
+
+def has_evaluation_score(raw: dict[str, Any] | None) -> bool:
+    """True when a role already has a usable Qualify score (a stored error doesn't count)."""
+    evaluation = (raw or {}).get("evaluation")
+    if not isinstance(evaluation, dict) or evaluation.get("error"):
+        return False
+    score = evaluation.get("score")
+    summary = evaluation.get("machine_summary")
+    if score is None and isinstance(summary, dict):
+        score = summary.get("score")
+    try:
+        return score is not None and float(score) == float(score)
+    except (TypeError, ValueError):
+        return False
+
+
+def roles_to_evaluate(
+    job_ids: Iterable[str] | None = None,
+    *,
+    statuses: Iterable[str] | None = None,
+) -> list[str]:
+    """Roles that still need a Qualify score, most relevant first.
+
+    Skips archived, hidden and already-scored roles and roles without a description.
+    Scout relevance (then newest) decides the order, so a long batch scores the roles
+    he is most likely to apply to before the rest.
+    """
+    only = set(job_ids) if job_ids is not None else None
+    if only is not None and not only:
+        return []
+    wanted = {s.strip().lower() for s in statuses} if statuses else None
+    picked: list[tuple[float, str, str]] = []
+    with session_scope() as session:
+        for job in session.scalars(select(Job)):
+            if only is not None and job.id not in only:
+                continue
+            status = getattr(job.status, "value", str(job.status))
+            if job.status == JobStatus.ARCHIVED or (wanted and status not in wanted):
+                continue
+            if not job_is_ui_visible(job) or has_evaluation_score(job.raw_payload):
+                continue
+            if not (job.description or "").strip():
+                continue
+            scout = (job.raw_payload or {}).get("scout") or {}
+            try:
+                relevance = float(scout.get("relevance_score") or 0)
+            except (TypeError, ValueError):
+                relevance = 0.0
+            created = job.created_at.isoformat() if job.created_at else ""
+            picked.append((relevance, created, job.id))
+    picked.sort(reverse=True)
+    return [job_id for _, _, job_id in picked]
+
+
+def evaluate_many(
+    job_ids: list[str],
+    *,
+    workers: int | None = None,
+    on_progress: Callable[[str], None] | None = None,
+    progress_every: int = 1,
+) -> dict[str, Any]:
+    """Qualify-score several roles at once (one model call each, about 10 s).
+
+    Skips liveness, as the batch script always has. Failures are counted, not stored,
+    so the next run tries them again. With ``progress_every`` 1 each role gets a line;
+    otherwise a count every N roles.
+    """
+    result: dict[str, Any] = {
+        "scored": 0, "failed": 0, "strong": 0, "dealbreakers": 0, "errors": [],
+    }
+    total = len(job_ids)
+    if not total:
+        return result
+    workers = max(1, int(workers or get_settings().evaluate_workers))
+
+    def one(job_id: str) -> tuple[str, dict[str, Any] | None, str | None]:
+        try:
+            return job_id, evaluate_job(job_id), None
+        except Exception as exc:  # noqa: BLE001
+            return job_id, None, f"{type(exc).__name__}: {exc}"
+
+    done = 0
+    with ThreadPoolExecutor(max_workers=min(workers, total), thread_name_prefix="qualify") as pool:
+        for future in as_completed([pool.submit(one, job_id) for job_id in job_ids]):
+            job_id, data, error = future.result()
+            done += 1
+            if error or data is None:
+                result["failed"] += 1
+                result["errors"].append(f"{job_id}: {error}"[:300])
+                line = f"failed: {error}"
+            else:
+                result["scored"] += 1
+                score = data.get("score")
+                stops = data.get("hard_stops") or []
+                try:
+                    strong = score is not None and float(score) >= 4.0
+                except (TypeError, ValueError):
+                    strong = False
+                if stops:
+                    result["dealbreakers"] += 1
+                elif strong:
+                    result["strong"] += 1
+                summary = data.get("machine_summary") or {}
+                line = f"{score} {summary.get('company') or ''} | {summary.get('role') or ''}"
+                if stops:
+                    line += f" (dealbreaker: {stops[0]})"
+            if on_progress and progress_every <= 1:
+                on_progress(f"[{done}/{total}] {line}")
+            elif on_progress and (done % progress_every == 0 or done == total):
+                on_progress(f"Qualify: {done}/{total} scored")
+    return result

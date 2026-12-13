@@ -45,6 +45,20 @@ _EXPLICIT_RESTRICTION = re.compile(
     r"must be (?:a )?U\.?S\.? persons?|U\.?S\.? persons? (?:only|status (?:is )?required))\b",
     re.I,
 )
+# Clearance wordings the list above misses: "Top Secret SCI security clearance", "a Secret-level
+# clearance", "willingness to obtain a US security clearance", "any required government clearance".
+# Only required lines reach this (preferred sections and "a plus" lines are dropped first).
+_CLEARANCE = re.compile(
+    r"\b(?:top[\s-]+secret|secret|ts|sci|poly\w*|government|u\.?s\.?|security)[\s/-]+"
+    r"(?:[\w/-]+[\s-]+){0,2}clearances?\b|\b(?:obtain|maintain|hold|possess|eligib\w*)\b.{0,60}\bclearances?\b",
+    re.I,
+)
+# "No security clearance required" is cut out before either clearance check reads the line.
+_NO_CLEARANCE = re.compile(
+    r"\b(?:no|not|without|don['’]?t|doesn['’]?t)\b.{0,30}?\bclearances?\b"
+    r"(?:\s+(?:is\s+)?(?:required|needed|necessary))?",
+    re.I,
+)
 _NO_SPONSOR = re.compile(
     r"\b(?:cannot|unable to|will not|do(?:es)? not) (?:provide (?:visa )?sponsorship|sponsor)|"
     r"\bno (?:new )?(?:visa )?sponsorship\b|\bauthorized to work.{0,85}\bwithout sponsorship\b|"
@@ -173,7 +187,8 @@ def assess_shortlist(
 
     for line in lines:
         plain = " ".join(re.sub(r"[*_`#]+", " ", line).split())  # "new visa**sponsorship" (markdown) reads as words
-        if _EXPLICIT_RESTRICTION.search(plain):
+        scan = _NO_CLEARANCE.sub(" ", plain)
+        if _EXPLICIT_RESTRICTION.search(scan) or _CLEARANCE.search(scan):
             result.add("authorization", "Posting states a citizenship, residency or clearance requirement", plain, "ineligible")
         elif _NO_SPONSOR.search(plain):
             if getattr(settings, "candidate_needs_sponsorship", None):
@@ -184,7 +199,9 @@ def assess_shortlist(
             else:
                 result.add("authorization", "Confirm the work-authorization route with this employer", plain,
                            "needs_evidence")
-        if _PH_D.search(line) and not _DEGREE_ALTERNATIVE.search(line):
+        # "...or PhD in a relevant field" continues a degree list from the line before: an option.
+        phd_option = re.match(r"\s*(?:or|and/or)\b", line, re.I)
+        if _PH_D.search(line) and not _DEGREE_ALTERNATIVE.search(line) and not phd_option:
             if _EQUIVALENT.search(line):
                 result.add("degree", "PhD or equivalent experience; the alternative needs review", line, "stretch")
             elif re.search(r"\b(?:hold|have|must|required|degree|qualification|ph\.?d\.? in)\b", line, re.I):

@@ -44,6 +44,13 @@ function evalScore(job: Job): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
+/** Qualify found a dealbreaker (PhD required, 3+ years, citizenship…). */
+export function evalDealbreakers(job: Job): string[] {
+  const ev = job.evaluation;
+  const top = ev?.hard_stops ?? [];
+  return top.length ? top : (ev?.machine_summary?.hard_stops ?? []);
+}
+
 function ts(iso: string | null | undefined): number {
   if (!iso) return 0;
   const n = Date.parse(iso);
@@ -112,7 +119,10 @@ export function filterAndSortJobs(jobs: Job[], controls: JobListControls): Job[]
         if (sa == null && sb == null) return ts(b.created_at) - ts(a.created_at);
         if (sa == null) return 1;
         if (sb == null) return -1;
-        return sb - sa || ts(b.created_at) - ts(a.created_at);
+        // A dealbreaker sinks a role below every role without one, whatever its score.
+        const da = evalDealbreakers(a).length ? 1 : 0;
+        const db = evalDealbreakers(b).length ? 1 : 0;
+        return da - db || sb - sa || ts(b.created_at) - ts(a.created_at);
       }
       case "company_tier":
         return (rb.company_tier ?? 0) - (ra.company_tier ?? 0);
