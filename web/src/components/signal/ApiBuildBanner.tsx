@@ -1,10 +1,14 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { RefreshCw } from "lucide-react";
+import { Copy, RefreshCw, TriangleAlert } from "lucide-react";
 import { api, type ApiHealth } from "@/lib/api";
+import { Button } from "@/components/signal/ui";
+import { cn } from "@/lib/utils";
 
 const POLL_MS = 60_000;
+const START_COMMAND = "bash scripts/start_api_daemon.sh";
+const API_LOG = "/tmp/openrole-api.log";
 
 /**
  * Says when the API is serving older code than what's on disk (or is down),
@@ -14,7 +18,9 @@ export function ApiBuildBanner() {
   const [health, setHealth] = useState<ApiHealth | null>(null);
   const [down, setDown] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [note, setNote] = useState<string | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
   const startedPid = useRef<number | null>(null);
 
   const check = useCallback(async () => {
@@ -37,12 +43,12 @@ export function ApiBuildBanner() {
 
   const restart = async () => {
     setBusy(true);
-    setNote("Restarting…");
+    setFailed(null);
     startedPid.current = health?.build?.pid ?? null;
     try {
       await api.restartApi();
     } catch (e) {
-      setNote(e instanceof Error ? e.message : String(e));
+      setFailed(e instanceof Error ? e.message : String(e));
       setBusy(false);
       return;
     }
@@ -54,37 +60,105 @@ export function ApiBuildBanner() {
         return;
       }
     }
-    setNote("The API did not come back. Run: bash scripts/start_api_daemon.sh (log: /tmp/openrole-api.log)");
+    setFailed("The server didn't come back after restarting.");
     setBusy(false);
   };
 
+  const retry = async () => {
+    setChecking(true);
+    await check();
+    setChecking(false);
+  };
+
+  const copyCommand = async () => {
+    try {
+      await navigator.clipboard.writeText(START_COMMAND);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      /* clipboard blocked: the command is in the button's tooltip */
+    }
+  };
+
   const build = health?.build;
-  if (!down && !build?.stale && !note) return null;
+  const stale = Boolean(build?.stale) && !down;
+  if (!down && !stale && !failed && !busy) return null;
+
+  const changed = build?.changed_files ?? [];
+  const startHint = `Start command: ${START_COMMAND} (log: ${API_LOG})`;
+  const copyButton = (
+    <Button
+      size="sm"
+      variant="ghost"
+      icon={<Copy className="h-3.5 w-3.5" />}
+      onClick={() => void copyCommand()}
+      title={startHint}
+    >
+      {copied ? "Copied" : "Copy start command"}
+    </Button>
+  );
+
+  let message: string;
+  let actions: React.ReactNode = null;
+  if (down) {
+    message = "Can't reach the OpenRole server. Start it, then this page reconnects on its own.";
+    actions = (
+      <>
+        {copyButton}
+        <Button
+          size="sm"
+          variant="secondary"
+          loading={checking}
+          icon={<RefreshCw className="h-3.5 w-3.5" />}
+          onClick={() => void retry()}
+        >
+          Retry
+        </Button>
+      </>
+    );
+  } else if (busy) {
+    message = "Restarting the server. The page reloads when it's back.";
+  } else if (failed) {
+    message = `${failed} Start it by hand to continue.`;
+    actions = copyButton;
+  } else {
+    message = "The server is running an older version of OpenRole. Restart it to load your latest changes.";
+    actions = (
+      <Button
+        size="sm"
+        variant="secondary"
+        icon={<RefreshCw className="h-3.5 w-3.5" />}
+        onClick={() => void restart()}
+      >
+        Restart server
+      </Button>
+    );
+  }
+
+  const details =
+    stale && changed.length
+      ? `${build?.changed_count ?? changed.length} changed since it started:\n${changed.join("\n")}`
+      : undefined;
 
   return (
-    <div className="mx-2 mb-1 flex flex-wrap items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs text-amber-900 md:mx-3 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-200">
-      {down ? (
-        <span>
-          The OpenRole API isn&apos;t answering. Start it with <code>bash scripts/start_api_daemon.sh</code>.
+    <div className="px-2 pt-2 md:px-3">
+      <div
+        role={down || failed ? "alert" : "status"}
+        className={cn(
+          "flex min-h-10 flex-wrap items-center gap-x-3 gap-y-1.5 rounded-xl border px-3 py-1.5 text-xs",
+          "border-amber-500/30 bg-amber-50/90 text-amber-900 dark:bg-amber-500/10 dark:text-amber-100",
+        )}
+      >
+        {busy ? (
+          <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin text-amber-600 dark:text-amber-400" aria-hidden />
+        ) : (
+          <TriangleAlert className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden />
+        )}
+        <span className="min-w-0 flex-1" title={details}>
+          {message}
         </span>
-      ) : build?.stale ? (
-        <span title={build.changed_files.join("\n")}>
-          The API is running older code: {build.changed_count} file{build.changed_count === 1 ? "" : "s"} changed
-          since it started{build.changed_files[0] ? ` (${build.changed_files[0]}${build.changed_count > 1 ? ", …" : ""})` : ""}.
-          Restart to load the changes.
-        </span>
-      ) : null}
-      {build?.stale && !down ? (
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => void restart()}
-          className="inline-flex items-center gap-1 rounded-full border border-amber-400 px-2 py-0.5 font-medium hover:bg-amber-100 disabled:opacity-60 dark:hover:bg-amber-500/20"
-        >
-          <RefreshCw className={busy ? "h-3 w-3 animate-spin" : "h-3 w-3"} /> Restart API
-        </button>
-      ) : null}
-      {note ? <span className="text-amber-800 dark:text-amber-300">{note}</span> : null}
+        {actions ? <div className="flex shrink-0 items-center gap-1.5">{actions}</div> : null}
+      </div>
     </div>
   );
 }

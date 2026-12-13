@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { ChevronDown, Loader2, Play, RefreshCw } from "lucide-react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { Check, ChevronDown, Play, RefreshCw } from "lucide-react";
 import { StageRunButton } from "@/components/signal/StageRunButton";
+import { Skeleton } from "@/components/signal/ui";
 import {
   getCachedResumeOptions,
   prefetchResumeOptions,
@@ -94,12 +95,12 @@ function useResumeOptions() {
     !loaded
       ? "Loading…"
       : !options.length
-        ? "No resumes configured"
+        ? "None yet"
         : selectAll || selected.length === options.length
-          ? `All (${options.length})`
+          ? `All ${options.length}`
           : selected.length === 1
             ? selected[0]
-            : `${selected.length} selected`;
+            : `${selected.length} of ${options.length}`;
 
   return {
     options,
@@ -114,53 +115,107 @@ function useResumeOptions() {
   };
 }
 
-function PickerList({
-  options,
-  selected,
-  selectAll,
-  onToggle,
-  onToggleAll,
+type Picker = ReturnType<typeof useResumeOptions>;
+
+const MENU_CLASS = cn(
+  "absolute right-0 top-full z-50 mt-1.5 w-64 rounded-xl border p-1 text-left shadow-xl backdrop-blur-xl",
+  "border-slate-200/80 bg-white/95 shadow-slate-900/10",
+  "dark:border-white/10 dark:bg-slate-900/95 dark:shadow-black/50",
+);
+
+function CheckRow({
+  checked,
+  disabled,
+  onClick,
+  label,
+  hint,
+  strong,
 }: {
-  options: ResumeOption[];
-  selected: string[];
-  selectAll: boolean;
-  onToggle: (label: string) => void;
-  onToggleAll: () => void;
+  checked: boolean;
+  disabled?: boolean;
+  onClick: () => void;
+  label: string;
+  hint?: string;
+  strong?: boolean;
 }) {
-  if (!options.length) {
+  return (
+    <button
+      type="button"
+      role="menuitemcheckbox"
+      aria-checked={checked}
+      disabled={disabled}
+      onClick={onClick}
+      title={label}
+      className={cn(
+        "flex h-8 w-full items-center gap-2 rounded-lg px-2 text-left text-xs outline-none transition-colors",
+        "hover:bg-slate-100/80 focus-visible:bg-slate-100 dark:hover:bg-white/5 dark:focus-visible:bg-white/[0.07]",
+        "disabled:cursor-not-allowed disabled:opacity-60",
+        strong ? "font-medium text-slate-900 dark:text-white" : "text-slate-600 dark:text-slate-300",
+      )}
+    >
+      <span
+        className={cn(
+          "flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border",
+          checked ? "border-sky-500 bg-sky-500 text-white" : "border-slate-300 dark:border-white/20",
+        )}
+      >
+        {checked ? <Check className="h-2.5 w-2.5" strokeWidth={3} /> : null}
+      </span>
+      <span className="min-w-0 flex-1 truncate">{label}</span>
+      {hint ? <span className="shrink-0 text-[11px] text-slate-400 dark:text-slate-500">{hint}</span> : null}
+    </button>
+  );
+}
+
+function PickerMenu({ picker }: { picker: Picker }) {
+  if (!picker.loaded) {
     return (
-      <p className="px-1 text-[10px] text-slate-500">
-        No resumes in Settings / <code className="text-[9px]">CANDIDATE_RESUME_PATHS</code>
-      </p>
+      <div className="space-y-1.5 px-2 py-1.5" aria-busy>
+        <Skeleton className="h-5 w-full" />
+        <Skeleton className="h-5 w-4/5" />
+        <Skeleton className="h-5 w-3/5" />
+      </div>
     );
   }
+  if (!picker.options.length) {
+    return <p className="px-2 py-2 text-xs text-muted">No resumes yet. Add them in Settings.</p>;
+  }
   return (
-    <div className="flex max-h-40 flex-col gap-1 overflow-y-auto">
-      <label className="flex cursor-pointer items-center gap-2 rounded-lg px-1 py-0.5 text-[11px] font-semibold hover:bg-indigo-50 dark:hover:bg-indigo-950/40">
-        <input type="checkbox" checked={selectAll} onChange={onToggleAll} />
-        All resumes ({options.length})
-      </label>
-      {options.map((r) => (
-        <label
-          key={r.label}
-          className="flex cursor-pointer items-center gap-2 rounded-lg px-1 py-0.5 text-[11px] hover:bg-indigo-50 dark:hover:bg-indigo-950/40"
-        >
-          <input
-            type="checkbox"
-            checked={selectAll || selected.includes(r.label)}
-            disabled={selectAll}
-            onChange={() => onToggle(r.label)}
+    <>
+      <CheckRow
+        strong
+        checked={picker.selectAll}
+        onClick={picker.toggleAll}
+        label="All resumes"
+        hint={String(picker.options.length)}
+      />
+      <div className="my-1 border-t border-slate-200/70 dark:border-white/10" />
+      <div className="max-h-56 overflow-y-auto">
+        {picker.options.map((r) => (
+          <CheckRow
+            key={r.label}
+            checked={picker.selectAll || picker.selected.includes(r.label)}
+            disabled={picker.selectAll}
+            onClick={() => picker.toggle(r.label)}
+            label={r.label}
+            hint={r.pipeline_default ? "Pipeline" : r.is_default ? "Scout default" : undefined}
           />
-          <span className="min-w-0 truncate">{r.label}</span>
-          {r.pipeline_default ? (
-            <span className="text-[9px] text-indigo-500">pipeline</span>
-          ) : r.is_default ? (
-            <span className="text-[9px] text-slate-400">scout default</span>
-          ) : null}
-        </label>
-      ))}
-    </div>
+        ))}
+      </div>
+    </>
   );
+}
+
+function onMenuKeyDown(e: KeyboardEvent<HTMLDivElement>) {
+  if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+  const items = Array.from(
+    e.currentTarget.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]:not([disabled])'),
+  );
+  if (!items.length) return;
+  e.preventDefault();
+  const i = items.indexOf(document.activeElement as HTMLElement);
+  const next = e.key === "ArrowDown" ? (i + 1) % items.length : (i - 1 + items.length) % items.length;
+  items[next]?.focus();
 }
 
 /** Run / re-run resume analysis with an explicit resume picker. */
@@ -178,6 +233,7 @@ export function ResumeAnalyzeButton({
   const picker = useResumeOptions();
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -186,48 +242,44 @@ export function ResumeAnalyzeButton({
         setOpen(false);
       }
     };
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
+    };
     document.addEventListener("mousedown", onDoc);
-    return () => document.removeEventListener("mousedown", onDoc);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDoc);
+      document.removeEventListener("keydown", onKey);
+    };
   }, [open]);
+
+  const menuHeader = <p className="px-2 pb-1 pt-1.5 text-[11px] font-medium text-muted">Resumes to analyze</p>;
 
   if (compact) {
     return (
       <div ref={rootRef} className={cn("relative", className)} onClick={(e) => e.stopPropagation()}>
         <button
+          ref={triggerRef}
           type="button"
-          title={`Analyze resume · ${picker.summary}`}
-          aria-label="Choose resume and analyze"
+          title={`Analyze resumes: ${picker.summary}`}
+          aria-label="Choose resumes and analyze"
+          aria-haspopup="menu"
           aria-expanded={open}
           onClick={() => setOpen((v) => !v)}
-          className="inline-flex h-5 items-center gap-0.5 rounded-full border border-indigo-200 bg-white px-1 text-indigo-600 transition hover:bg-indigo-50 dark:border-indigo-500/40 dark:bg-slate-900"
+          className="inline-flex h-5 items-center gap-0.5 rounded-full border border-indigo-200 bg-white px-1 text-indigo-600 outline-none transition hover:bg-indigo-50 focus-visible:ring-2 focus-visible:ring-sky-500/40 dark:border-indigo-500/40 dark:bg-slate-900"
         >
           {/* Never spin for resume-list fetch — only StageRunButton spins while a run is active. */}
-          {done ? (
-            <RefreshCw className="h-2.5 w-2.5" />
-          ) : (
-            <Play className="h-2.5 w-2.5 fill-current" />
-          )}
+          {done ? <RefreshCw className="h-2.5 w-2.5" /> : <Play className="h-2.5 w-2.5 fill-current" />}
           <ChevronDown className="h-2.5 w-2.5 opacity-60" />
         </button>
         {open ? (
-          <div className="absolute right-0 z-50 mt-1 w-56 rounded-xl border border-indigo-100 bg-white p-2 shadow-lg dark:border-indigo-500/30 dark:bg-slate-900">
-            <p className="mb-1.5 px-1 text-[9px] font-bold uppercase tracking-wide text-slate-500">
-              Resume(s) to analyze
-            </p>
-            {!picker.loaded ? (
-              <p className="flex items-center gap-1.5 px-1 py-2 text-[10px] text-slate-500">
-                <Loader2 className="h-3 w-3 animate-spin" /> Loading resumes…
-              </p>
-            ) : (
-              <PickerList
-                options={picker.options}
-                selected={picker.selected}
-                selectAll={picker.selectAll}
-                onToggle={picker.toggle}
-                onToggleAll={picker.toggleAll}
-              />
-            )}
-            <div className="mt-2 border-t border-indigo-50 pt-2 dark:border-indigo-500/20">
+          <div role="menu" aria-label="Resumes to analyze" className={MENU_CLASS} onKeyDown={onMenuKeyDown}>
+            {menuHeader}
+            <PickerMenu picker={picker} />
+            <div className="mt-1 border-t border-slate-200/70 px-1 pb-1 pt-2 dark:border-white/10">
               <StageRunButton
                 jobId={jobId}
                 step="apply"
@@ -260,31 +312,32 @@ export function ResumeAnalyzeButton({
   }
 
   return (
-    <div className={cn("flex flex-col items-stretch gap-1.5 sm:items-end", className)}>
-      <label className="flex min-w-[12rem] flex-col gap-1">
-        <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
-          Resume(s)
-        </span>
+    <div className={cn("flex flex-wrap items-center justify-end gap-2", className)}>
+      <div ref={rootRef} className="relative min-w-0">
         <button
+          ref={triggerRef}
           type="button"
+          aria-haspopup="menu"
+          aria-expanded={open}
           onClick={() => setOpen((v) => !v)}
-          className="flex items-center justify-between gap-2 rounded-xl border border-indigo-100 bg-white px-3 py-2 text-left text-xs font-semibold text-slate-800 dark:border-indigo-500/30 dark:bg-slate-900 dark:text-white"
+          title={picker.summary}
+          className={cn(
+            "inline-flex h-8 min-w-[11rem] max-w-[16rem] items-center gap-1.5 rounded-lg border px-2.5 text-xs outline-none transition-colors",
+            "border-slate-200/80 bg-white/50 text-slate-700 hover:border-slate-300 focus-visible:ring-2 focus-visible:ring-sky-500/40",
+            "dark:border-white/10 dark:bg-white/[0.03] dark:text-slate-200 dark:hover:border-white/20",
+          )}
         >
-          <span className="min-w-0 truncate">{picker.summary}</span>
-          <ChevronDown className={cn("h-3.5 w-3.5 shrink-0 opacity-60", open && "rotate-180")} />
+          <span className="shrink-0 text-slate-500 dark:text-slate-400">Resumes</span>
+          <span className="min-w-0 flex-1 truncate text-left font-medium">{picker.summary}</span>
+          <ChevronDown className={cn("h-3.5 w-3.5 shrink-0 opacity-60 transition-transform", open && "rotate-180")} />
         </button>
-      </label>
-      {open ? (
-        <div className="w-full min-w-[14rem] rounded-xl border border-indigo-100 bg-white p-2 shadow-sm dark:border-indigo-500/30 dark:bg-slate-900">
-          <PickerList
-            options={picker.options}
-            selected={picker.selected}
-            selectAll={picker.selectAll}
-            onToggle={picker.toggle}
-            onToggleAll={picker.toggleAll}
-          />
-        </div>
-      ) : null}
+        {open ? (
+          <div role="menu" aria-label="Resumes to analyze" className={MENU_CLASS} onKeyDown={onMenuKeyDown}>
+            {menuHeader}
+            <PickerMenu picker={picker} />
+          </div>
+        ) : null}
+      </div>
       <StageRunButton
         jobId={jobId}
         step="apply"
@@ -295,6 +348,7 @@ export function ResumeAnalyzeButton({
         resumeLabels={picker.resumeLabels}
         onLog={onLog}
         onRefresh={onRefresh}
+        className="h-8 rounded-lg px-3 text-xs"
       />
     </div>
   );

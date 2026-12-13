@@ -29,7 +29,7 @@ export async function waitForPathARewrite(
       };
     }
     if (st.status === "error") {
-      return { status: "error", error: st.error || "Path A rewrite failed" };
+      return { status: "error", error: st.error || "Resume rewrite failed" };
     }
     if (st.status === "idle") {
       return { status: "error", error: "Rewrite stopped unexpectedly" };

@@ -1,17 +1,23 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
-  AlertTriangle,
+  ChevronDown,
+  CircleCheck,
+  ExternalLink,
   FileText,
+  Info,
   Link2,
-  Loader2,
+  ListChecks,
   Radar,
   ShieldAlert,
   Sparkles,
+  TriangleAlert,
   Upload,
 } from "lucide-react";
 import type { Job } from "@/lib/types";
+import { formatDateTime, humanizeKey } from "@/components/signal/FormattedText";
+import { Badge, Button, Skeleton } from "@/components/signal/ui";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
@@ -89,7 +95,7 @@ export function ApplyAssistPanel({ jobId, job, onLog, onRefresh }: Props) {
     if (fromJob) {
       setQuestions(fromJob);
       setScrapeMeta(
-        `Loaded ${job?.application_form?.questions?.length ?? 0} scraped question(s) from last form scrape`,
+        `${plural(job?.application_form?.questions?.length ?? 0, "question")} from the last time the form was read.`,
       );
     }
     const draftAnswers = answersFromJob(job);
@@ -148,14 +154,14 @@ export function ApplyAssistPanel({ jobId, job, onLog, onRefresh }: Props) {
   const saveApplyUrl = async () => {
     const trimmed = directApplyUrl.trim();
     if (!trimmed) {
-      onLog("Paste a direct ATS apply URL first (e.g. Greenhouse after LinkedIn Apply).");
+      onLog("Paste the employer's direct apply link first, for example the Greenhouse page behind LinkedIn Apply.");
       return;
     }
     setBusy("save-url");
     try {
       const res = await api.setApplyUrl(jobId, trimmed);
       onLog(
-        `Saved direct apply URL: ${res.platform || "unknown"} · ${res.apply_url} (${res.confidence})`,
+        `Saved the apply link${res.platform ? ` (${humanizeKey(res.platform)})` : ""}: ${res.apply_url}`,
       );
       onRefresh?.();
     } catch (e) {
@@ -168,13 +174,13 @@ export function ApplyAssistPanel({ jobId, job, onLog, onRefresh }: Props) {
   const saveAndScrape = async () => {
     const trimmed = directApplyUrl.trim();
     if (!trimmed) {
-      onLog("Paste a direct ATS apply URL first.");
+      onLog("Paste the employer's direct apply link first.");
       return;
     }
     setBusy("save-scrape");
     try {
       await api.setApplyUrl(jobId, trimmed);
-      onLog("Saved direct apply URL — scraping form…");
+      onLog("Saved the apply link. Reading the form questions…");
       onRefresh?.();
       await scrapeForm({ headless: true });
     } catch (e) {
@@ -191,8 +197,8 @@ export function ApplyAssistPanel({ jobId, job, onLog, onRefresh }: Props) {
     try {
       onLog(
         headed
-          ? "Scraping ATS form (headed + agentic drive)…"
-          : "Scraping ATS form (headless + agentic drive when needed)…",
+          ? "Reading the form in a visible browser…"
+          : "Reading the form questions…",
       );
       const res = await api.applyAssistScrapeForm(jobId, {
         headless: opts?.headless ?? true,
@@ -205,14 +211,16 @@ export function ApplyAssistPanel({ jobId, job, onLog, onRefresh }: Props) {
       }
       const driveBit =
         res.drive?.used
-          ? ` · drive ${res.drive.reached ? "reached" : "missed"} (${res.drive.turns ?? 0} turns)`
+          ? res.drive.reached
+            ? " after clicking through to the form"
+            : " (couldn't click through to the form)"
           : "";
       const preserved = Boolean((res as { preserved_prior_form?: boolean }).preserved_prior_form);
       const note = res.opened
-        ? `Scraped ${res.field_count} field(s) · ${qs.length} question(s) · ${res.vendor || "ats"}${driveBit} · ${res.url}`
+        ? `Found ${plural(res.field_count ?? 0, "field")} and ${plural(qs.length, "question")}${res.vendor ? ` on ${humanizeKey(res.vendor)}` : ""}${driveBit}.`
         : preserved && qs.length
-          ? `Scrape missed the live form${driveBit}, but kept your prior ${qs.length} question(s). Try headed scrape if needed.`
-          : `No application form yet (${res.status}${res.vendor ? ` · ${res.vendor}` : ""})${driveBit}. ${(res.notes || []).slice(-2).join("; ") || "—"}`;
+          ? `Couldn't reach the live form${driveBit}, so your earlier ${plural(qs.length, "question")} were kept. Try a visible browser.`
+          : `No application form found yet${res.vendor ? ` on ${humanizeKey(res.vendor)}` : ""}${driveBit}. Try a visible browser, or paste the direct apply link.`;
       setScrapeMeta(note);
       onLog(note);
       onRefresh?.();
@@ -231,14 +239,14 @@ export function ApplyAssistPanel({ jobId, job, onLog, onRefresh }: Props) {
       qs = await scrapeForm();
     }
     if (!qs.length) {
-      onLog("No form questions yet — scrape the ATS form first.");
+      onLog("No form questions yet. Load the form questions first.");
       return;
     }
     setBusy("knockouts");
     try {
       const res = await api.applyAssistKnockouts(jobId, qs);
       setWarnings(res.warnings || []);
-      onLog(`Knock-out scan: ${(res.warnings || []).length} warning(s) (warn-only)`);
+      onLog(`Knock-out check: ${plural((res.warnings || []).length, "requirement")} to review. Nothing is blocked.`);
     } catch (e) {
       onLog(String(e));
     } finally {
@@ -249,11 +257,11 @@ export function ApplyAssistPanel({ jobId, job, onLog, onRefresh }: Props) {
   const runDraft = async () => {
     let qs = questionList;
     if (!qs.length) {
-      onLog("No questions yet — scraping the live ATS form first…");
+      onLog("No questions yet. Reading the form first…");
       qs = await scrapeForm();
     }
     if (!qs.length) {
-      onLog("Still no questions after scrape. Open the apply URL and try Scrape ATS form again.");
+      onLog("Still no questions. Open the apply link, then try Load form questions again.");
       return;
     }
     setBusy("draft");
@@ -262,7 +270,7 @@ export function ApplyAssistPanel({ jobId, job, onLog, onRefresh }: Props) {
       setAnswers(res.draft?.answers || []);
       setToneNotes(res.draft?.tone_notes || "");
       setWarnings(res.knockout_warnings || res.draft?.knockout_warnings || []);
-      onLog(`Drafted ${(res.draft?.answers || []).length} answer(s) from live form — review before fill`);
+      onLog(`Drafted ${plural((res.draft?.answers || []).length, "answer")}. Review them before filling.`);
       onRefresh?.();
     } catch (e) {
       onLog(String(e));
@@ -275,7 +283,7 @@ export function ApplyAssistPanel({ jobId, job, onLog, onRefresh }: Props) {
     setBusy("star");
     try {
       const res = await api.applyAssistStarSync(jobId);
-      onLog(`STAR bank synced: ${res.story_count} stories (+${res.added} / ~${res.updated} updated)`);
+      onLog(`STAR stories synced: ${res.story_count} total, ${res.added} added, ${res.updated} updated.`);
     } catch (e) {
       onLog(String(e));
     } finally {
@@ -286,12 +294,10 @@ export function ApplyAssistPanel({ jobId, job, onLog, onRefresh }: Props) {
   const resolveAts = async () => {
     setBusy("resolve");
     try {
-      onLog("Resolving external apply URL (follows Handshake/LinkedIn Apply externally)…");
+      onLog("Finding the employer's direct apply link…");
       const res = await api.resolveApplyUrl(jobId, { live: true, headless: true });
       onLog(
-        `Apply URL resolved: ${res.platform || "unknown"} · ${res.apply_url} (${res.confidence}${
-          res.live_attempted ? ", live follow" : ""
-        })`,
+        `Found the apply link${res.platform ? ` (${humanizeKey(res.platform)})` : ""}: ${res.apply_url}`,
       );
       onRefresh?.();
     } catch (e) {
@@ -331,255 +337,553 @@ export function ApplyAssistPanel({ jobId, job, onLog, onRefresh }: Props) {
     }
   };
 
+  const busyAny = busy !== null;
+  const dedupedWarnings = dedupeWarnings(warnings);
+  // One primary action at a time: load questions, then draft, then preview.
+  const primary: "scrape" | "draft" | "preview" = !questionList.length
+    ? "scrape"
+    : !answers.length
+      ? "draft"
+      : "preview";
+  const fillStatus = fillResult ? String(fillResult.status ?? "") : "";
+
   return (
     <div className="space-y-4">
-      <div className="glass-nested rounded-2xl p-4 dark:ring-indigo-500/20">
-        <p className="text-sm font-semibold text-heading">Application assist</p>
-        <p className="mt-1 text-xs text-muted">
-          Preview the employer form, then open the reviewed values in Chrome. Complete any remaining fields and submit there.
+      <section className="glass-nested rounded-2xl p-4" aria-label="Application form">
+        <div className="flex flex-wrap items-center gap-2">
+          <h3 className="text-sm font-semibold text-heading">Application form</h3>
+          {atsVendor ? <Badge tone="info">{humanizeKey(atsVendor)}</Badge> : null}
+          {applyUrl ? (
+            <Badge tone={isUserManual ? "success" : "neutral"}>
+              {isUserManual ? "Set by you" : "Found automatically"}
+            </Badge>
+          ) : null}
+        </div>
+        <p className="mt-1 max-w-[75ch] text-xs text-muted">
+          Load the form questions, draft answers, then preview the form and fill the reviewed values in Chrome. You
+          finish and submit it yourself.
         </p>
-        {(applyUrl || atsVendor || boardUrl) && (
-          <div className="mt-2 space-y-1 text-[11px] text-muted">
-            <p>
-              Apply URL:{" "}
-              <span className="font-medium text-heading">{applyUrl || "—"}</span>
-              {isUserManual ? (
-                <span className="ml-2 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200">
-                  User-set
-                </span>
-              ) : applyUrl ? (
-                <span className="ml-2 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-                  Board / auto
-                </span>
-              ) : null}
-              {atsVendor ? ` · ATS: ${atsVendor}` : ""}
-            </p>
-            {boardUrl && boardUrl !== applyUrl ? (
-              <p>
-                Board URL:{" "}
-                <a
-                  href={boardUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="font-medium text-indigo-600 underline dark:text-indigo-300"
-                >
-                  {boardUrl}
-                </a>
-              </p>
+
+        {applyUrl || boardUrl ? (
+          <dl className="mt-3 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
+            {applyUrl ? (
+              <>
+                <dt className="text-muted">Apply link</dt>
+                <dd className="min-w-0">
+                  <ExternalAnchor href={applyUrl} />
+                </dd>
+              </>
             ) : null}
-          </div>
-        )}
-        <div className="mt-3 space-y-2">
-          <label className="block text-[11px] font-semibold text-heading" htmlFor={`direct-apply-${jobId}`}>
-            Direct apply URL
+            {boardUrl && boardUrl !== applyUrl ? (
+              <>
+                <dt className="text-muted">Job board</dt>
+                <dd className="min-w-0">
+                  <ExternalAnchor href={boardUrl} />
+                </dd>
+              </>
+            ) : null}
+          </dl>
+        ) : null}
+
+        <Disclosure label="Change apply link" className="mt-3">
+          <label className="block text-[11px] font-medium text-heading" htmlFor={`direct-apply-${jobId}`}>
+            Direct apply link
           </label>
           <input
             id={`direct-apply-${jobId}`}
             type="url"
             value={directApplyUrl}
             onChange={(e) => setDirectApplyUrl(e.target.value)}
-            placeholder="https://job-boards.greenhouse.io/company/jobs/123…"
-            className="w-full rounded-xl border border-indigo-100 bg-white/80 px-3 py-2 text-sm text-body dark:border-indigo-500/20 dark:bg-slate-900/40"
+            placeholder="https://job-boards.greenhouse.io/company/jobs/123"
+            className={cn(
+              "mt-1 h-8 w-full rounded-lg border px-2.5 text-sm text-body outline-none transition",
+              "border-slate-200/80 bg-white/70 focus-visible:ring-2 focus-visible:ring-sky-500/40",
+              "dark:border-white/10 dark:bg-white/[0.03]",
+            )}
           />
-          <div className="flex flex-wrap gap-2">
-            <AssistBtn
-              busy={busy === "save-url"}
-              onClick={() => void saveApplyUrl()}
-              icon={<Link2 className="h-3.5 w-3.5" />}
-            >
-              Save URL
-            </AssistBtn>
-            <AssistBtn
-              busy={busy === "save-scrape"}
-              onClick={() => void saveAndScrape()}
-              icon={<Radar className="h-3.5 w-3.5" />}
-            >
-              Save &amp; scrape
-            </AssistBtn>
-          </div>
-        </div>
-        {job?.application_package?.error ? (
-          <p className="mt-2 text-xs text-amber-700 dark:text-amber-300">
-            Autopilot could not finish the application draft. {job.application_package.error}
-          </p>
-        ) : null}
-        {scrapeMeta ? (
-          <p className="mt-2 text-[11px] text-indigo-600 dark:text-indigo-300">{scrapeMeta}</p>
-        ) : null}
-        <textarea
-          value={questions}
-          onChange={(e) => setQuestions(e.target.value)}
-          rows={8}
-          className="mt-3 w-full rounded-xl border border-indigo-100 bg-white/80 px-3 py-2 text-sm text-body dark:border-indigo-500/20 dark:bg-slate-900/40"
-          placeholder="Empty until you scrape — Scrape ATS form pulls live Greenhouse/Lever/Ashby/Workday (+ other ATS) questions"
-        />
-        {!questionList.length ? (
-          <p className="mt-2 text-[11px] font-medium text-amber-700 dark:text-amber-300">
-            No live form questions yet. Use Scrape ATS form (or Draft answers — it scrapes first).
-          </p>
-        ) : null}
-        <div className="mt-3 flex flex-wrap gap-2">
-          <AssistBtn busy={busy === "preview"} onClick={() => void loadPreview()} icon={<FileText className="h-3.5 w-3.5" />}>
-            Preview live application
-          </AssistBtn>
-          <AssistBtn
-            busy={busy === "scrape"}
-            onClick={() => void scrapeForm({ headless: true })}
-            icon={<Radar className="h-3.5 w-3.5" />}
-          >
-            Scrape ATS
-          </AssistBtn>
-          <AssistBtn busy={busy === "draft"} onClick={runDraft} icon={<FileText className="h-3.5 w-3.5" />}>
-            Draft answers
-          </AssistBtn>
-        </div>
-        <details className="group mt-2">
-          <summary className="cursor-pointer list-none text-[11px] font-semibold text-muted transition hover:text-heading">
-            More <span className="text-slate-400 group-open:hidden">▾</span>
-            <span className="hidden text-slate-400 group-open:inline">▴</span>
-          </summary>
           <div className="mt-2 flex flex-wrap gap-2">
-            <AssistBtn busy={busy === "resolve"} onClick={resolveAts} icon={<Link2 className="h-3.5 w-3.5" />}>
-              Resolve ATS URL
-            </AssistBtn>
-            <AssistBtn
-              busy={busy === "scrape"}
-              onClick={() => void scrapeForm({ headless: false })}
-              icon={<Radar className="h-3.5 w-3.5" />}
+            <Button
+              size="sm"
+              variant="secondary"
+              icon={<Link2 className="h-3.5 w-3.5" />}
+              loading={busy === "save-url"}
+              disabled={busyAny}
+              onClick={() => void saveApplyUrl()}
             >
-              Scrape headed + drive
-            </AssistBtn>
-            <AssistBtn busy={busy === "knockouts"} onClick={runKnockouts} icon={<ShieldAlert className="h-3.5 w-3.5" />}>
-              Scan knock-outs
-            </AssistBtn>
-            <AssistBtn busy={busy === "star"} onClick={syncStar} icon={<Sparkles className="h-3.5 w-3.5" />}>
-              Sync STAR bank
-            </AssistBtn>
+              Save
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              icon={<Radar className="h-3.5 w-3.5" />}
+              loading={busy === "save-scrape"}
+              disabled={busyAny}
+              onClick={() => void saveAndScrape()}
+            >
+              Save and load questions
+            </Button>
           </div>
-        </details>
-      </div>
+        </Disclosure>
 
-      {previewError && <p role="alert" className="text-sm text-amber-800 dark:text-amber-200">{previewError}</p>}
-      {preview?.job_id === jobId && (
-        <section className="glass-nested rounded-2xl p-4" aria-label="Live application preview">
-          <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <h3 className="text-sm font-semibold text-heading">Live application preview</h3>
-            <a href={preview.url} target="_blank" rel="noreferrer" className="text-xs text-indigo-700 underline dark:text-indigo-300">
-              Open employer form
+        {job?.application_package?.error ? (
+          <p className="mt-3 flex gap-1.5 rounded-lg bg-amber-500/[0.07] p-2 text-xs text-amber-800 dark:bg-amber-500/10 dark:text-amber-300">
+            <TriangleAlert aria-hidden className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <span className="min-w-0">
+              Autopilot couldn&apos;t finish the application draft. {job.application_package.error}
+            </span>
+          </p>
+        ) : null}
+
+        <div className="mt-4">
+          <label htmlFor={`form-questions-${jobId}`} className="flex items-baseline gap-1.5 text-xs font-semibold text-heading">
+            Form questions
+            {questionList.length ? (
+              <span className="font-normal tabular-nums text-muted">{questionList.length}</span>
+            ) : null}
+          </label>
+          {scrapeMeta ? <p className="mt-0.5 text-[11px] text-muted">{scrapeMeta}</p> : null}
+          <textarea
+            id={`form-questions-${jobId}`}
+            value={questions}
+            onChange={(e) => setQuestions(e.target.value)}
+            rows={6}
+            className={cn(
+              "mt-1.5 w-full rounded-lg border px-3 py-2 text-sm leading-relaxed text-body outline-none transition",
+              "border-slate-200/80 bg-white/70 focus-visible:ring-2 focus-visible:ring-sky-500/40",
+              "dark:border-white/10 dark:bg-white/[0.03]",
+            )}
+            placeholder="One question per line. Load form questions reads them from the employer's form."
+          />
+          {!questionList.length ? (
+            <p className="mt-1 text-[11px] text-muted">
+              No questions yet. Load them from the form, or Draft answers loads them first.
+            </p>
+          ) : null}
+        </div>
+
+        <div className="mt-3 flex flex-wrap gap-2">
+          <Button
+            size="sm"
+            variant={primary === "scrape" ? "primary" : "secondary"}
+            icon={<Radar className="h-3.5 w-3.5" />}
+            loading={busy === "scrape"}
+            disabled={busyAny}
+            onClick={() => void scrapeForm({ headless: true })}
+          >
+            Load form questions
+          </Button>
+          <Button
+            size="sm"
+            variant={primary === "draft" ? "primary" : "secondary"}
+            icon={<FileText className="h-3.5 w-3.5" />}
+            loading={busy === "draft"}
+            disabled={busyAny}
+            onClick={() => void runDraft()}
+          >
+            {answers.length ? "Redraft answers" : "Draft answers"}
+          </Button>
+          <Button
+            size="sm"
+            variant={primary === "preview" ? "primary" : "secondary"}
+            icon={<ListChecks className="h-3.5 w-3.5" />}
+            loading={busy === "preview"}
+            disabled={busyAny}
+            onClick={() => void loadPreview()}
+          >
+            Preview application
+          </Button>
+        </div>
+
+        <Disclosure label="More actions" className="mt-2">
+          <div className="flex flex-wrap gap-2">
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={<Link2 className="h-3.5 w-3.5" />}
+              loading={busy === "resolve"}
+              disabled={busyAny}
+              onClick={() => void resolveAts()}
+            >
+              Find direct apply link
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={<Radar className="h-3.5 w-3.5" />}
+              disabled={busyAny}
+              onClick={() => void scrapeForm({ headless: false })}
+              title="Opens a browser window you can watch"
+            >
+              Load in a visible browser
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={<ShieldAlert className="h-3.5 w-3.5" />}
+              loading={busy === "knockouts"}
+              disabled={busyAny}
+              onClick={() => void runKnockouts()}
+            >
+              Check knock-outs
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={<Sparkles className="h-3.5 w-3.5" />}
+              loading={busy === "star"}
+              disabled={busyAny}
+              onClick={() => void syncStar()}
+            >
+              Sync STAR stories
+            </Button>
+          </div>
+        </Disclosure>
+      </section>
+
+      {previewError ? (
+        <div role="alert" className="flex gap-1.5 rounded-xl bg-rose-500/[0.07] p-3 text-xs text-rose-800 dark:bg-rose-500/10 dark:text-rose-200">
+          <TriangleAlert aria-hidden className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          <span className="min-w-0 flex-1">{previewError}</span>
+        </div>
+      ) : null}
+
+      {busy === "preview" ? (
+        <section className="glass-nested space-y-2 rounded-2xl p-4" aria-busy aria-label="Loading application preview">
+          <Skeleton className="h-4 w-48" />
+          <Skeleton className="h-3 w-32" />
+          <Skeleton className="h-10 w-full" />
+          <Skeleton className="h-10 w-full" />
+          <Skeleton className="h-10 w-4/5" />
+        </section>
+      ) : null}
+
+      {preview?.job_id === jobId ? (
+        <section className="glass-nested rounded-2xl p-4" aria-label="Application preview">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="min-w-0">
+              <h3 className="text-sm font-semibold text-heading">Application preview</h3>
+              <p className="mt-0.5 text-xs text-muted">Checked {formatDateTime(preview.checked_at)}</p>
+            </div>
+            <a
+              href={preview.url}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-xs font-medium text-sky-700 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-sky-500/40 dark:text-sky-300"
+            >
+              Open employer form <ExternalLink aria-hidden className="h-3 w-3" />
             </a>
           </div>
-          <p className="mt-1 text-xs text-muted">Checked {new Date(preview.checked_at).toLocaleString()}</p>
-          <p className="mt-2 text-xs font-medium text-heading">
-            {preview.required_unanswered} required {preview.required_unanswered === 1 ? "field needs" : "fields need"} manual review
-          </p>
-          {preview.resume && (
-            <p className="mt-1 break-all text-xs text-muted">
-              Resume selected · {preview.resume.filename} ({Math.ceil(preview.resume.size_bytes / 1024)} KB)
-            </p>
-          )}
-          <ul className="mt-3 divide-y divide-slate-200 dark:divide-slate-700">
+          <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+            <Badge tone={preview.required_unanswered ? "warn" : "success"} className="tabular-nums">
+              {preview.required_unanswered
+                ? `${plural(preview.required_unanswered, "required field")} to fill yourself`
+                : "Every required field has a value"}
+            </Badge>
+            {preview.resume ? (
+              <span className="min-w-0 truncate text-muted" title={preview.resume.filename}>
+                Resume: {preview.resume.filename} ({Math.ceil(preview.resume.size_bytes / 1024)} KB)
+              </span>
+            ) : null}
+          </div>
+          <ul className="mt-3 divide-y divide-slate-200/70 dark:divide-white/10">
             {preview.fields.map((field) => (
               <li key={field.id} className="py-2.5">
-                <p className="text-xs font-medium text-heading">{field.label}{field.required ? " · Required" : ""}</p>
-                <p className="mt-1 text-[11px] text-muted">
-                  {field.source || (field.status === "needs_input" ? "Your input" : "Optional")}
-                  {field.reason ? ` · ${field.reason}` : ""}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <p className="min-w-0 text-sm font-medium text-heading">{field.label}</p>
+                  {field.required ? <Badge>Required</Badge> : null}
+                  {field.status === "needs_input" ? <Badge tone="warn">Needs your input</Badge> : null}
+                </div>
+                <p className="mt-0.5 text-[11px] text-muted">
+                  {[fieldSourceLabel(field.source, field.status), field.reason ? cleanReason(field.reason) : null]
+                    .filter(Boolean)
+                    .join(" · ")}
                 </p>
-                {field.value && <p className="mt-1 whitespace-pre-wrap break-words text-sm text-body">{field.value}</p>}
-                {!field.value && field.options.length > 0 && field.options.length <= 12 && (
-                  <p className="mt-1 text-xs text-body">{field.options.join(" · ")}</p>
-                )}
+                {field.value ? (
+                  <p className="mt-1 max-w-[75ch] whitespace-pre-wrap break-words text-sm leading-relaxed text-body">
+                    {field.value}
+                  </p>
+                ) : null}
+                {!field.value && field.options.length > 0 && field.options.length <= 12 ? (
+                  <p className="mt-1 text-xs text-body">Options: {field.options.join(", ")}</p>
+                ) : null}
               </li>
             ))}
           </ul>
-          {preview.preview_token && (
-            <div className="mt-3">
-              <AssistBtn busy={busy === "fill-live"} onClick={runGreenhouseLive} icon={<Upload className="h-3.5 w-3.5" />}>
+          {preview.preview_token ? (
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <Button
+                variant="primary"
+                size="sm"
+                icon={<Upload className="h-3.5 w-3.5" />}
+                loading={busy === "fill-live"}
+                disabled={busyAny}
+                onClick={() => void runGreenhouseLive()}
+              >
                 Fill reviewed values in Chrome
-              </AssistBtn>
+              </Button>
+              <span className="text-[11px] text-muted">Chrome stays open. You submit.</span>
             </div>
-          )}
+          ) : null}
         </section>
-      )}
+      ) : null}
 
-      {warnings.length > 0 && (
-        <div className="space-y-2 rounded-2xl border border-amber-200 bg-amber-50/80 p-4 dark:border-amber-500/30 dark:bg-amber-950/30">
-          <p className="flex items-center gap-1.5 text-sm font-semibold text-amber-800 dark:text-amber-200">
-            <AlertTriangle className="h-4 w-4" /> Knock-out warnings (not blocks)
-          </p>
-          {warnings.map((w, i) => (
-            <div key={`${w.category}-${i}`} className="text-xs text-amber-900 dark:text-amber-100">
-              <span className="font-bold uppercase tracking-wide">{w.category}</span>
-              <span className="mx-1 text-amber-500">·</span>
-              {w.message}
-            </div>
-          ))}
-        </div>
-      )}
+      {dedupedWarnings.length > 0 ? (
+        <section className="rounded-xl bg-amber-500/[0.07] p-3 dark:bg-amber-500/10" aria-label="Knock-out questions">
+          <h3 className="flex items-baseline gap-1.5 text-xs font-semibold text-amber-800 dark:text-amber-300">
+            Knock-out questions to review
+            <span className="font-normal tabular-nums opacity-70">{dedupedWarnings.length}</span>
+          </h3>
+          <ul className="mt-2 space-y-1.5">
+            {dedupedWarnings.map((w, i) => {
+              const Icon = w.severity === "info" ? Info : TriangleAlert;
+              return (
+                <li key={`${w.category}-${i}`} className="flex gap-2 text-sm leading-relaxed text-body" title={w.text || undefined}>
+                  <Icon
+                    aria-hidden
+                    className={cn(
+                      "mt-[3px] h-3.5 w-3.5 shrink-0",
+                      w.severity === "info" ? "text-slate-400" : "text-amber-500 dark:text-amber-400",
+                    )}
+                  />
+                  <span className="min-w-0">
+                    <span className="font-medium text-heading">{knockoutCategory(w.category)}: </span>
+                    {cleanKnockoutMessage(w.message)}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+          <p className="mt-2 text-xs text-muted">These are flags to check, not blocks. Nothing stops you from applying.</p>
+        </section>
+      ) : null}
 
-      {toneNotes && <p className="text-xs italic text-muted">Tone: {toneNotes}</p>}
+      {answers.length > 0 ? <AnswerList answers={answers} toneNotes={toneNotes} /> : null}
 
-      {answers.length > 0 && (
-        <div className="space-y-3">
-          {answers.map((a, i) => (
-            <div key={`${i}-${a.question}`} className="glass-nested rounded-xl p-3">
-              <p className="text-xs font-bold text-indigo-700 dark:text-indigo-300">{a.question}</p>
-              <p className="mt-1 whitespace-pre-wrap text-sm text-body">{a.answer}</p>
-              {(a.star_story_id || a.notes) && (
-                <p className="mt-1 text-[10px] text-muted">
-                  {a.star_story_id ? `STAR ${a.star_story_id} (score ${a.star_score ?? "—"})` : ""}
-                  {a.notes ? ` · ${a.notes}` : ""}
-                </p>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
-
-      {fillResult && (
-        <div className="rounded-2xl border border-indigo-100 bg-indigo-50/50 p-3 text-xs text-indigo-900 dark:border-indigo-500/20 dark:bg-indigo-950/30 dark:text-indigo-100">
-          <p className="font-semibold">
-            ATS assist · {String(fillResult.status)}
-            {fillResult.submit_clicked ? " · submit was clicked (review carefully)" : " · no submit"}
+      {fillResult ? (
+        <section
+          className="rounded-xl border border-slate-200/70 p-3 text-xs dark:border-white/10"
+          aria-label="Form fill result"
+        >
+          <p className="flex items-center gap-1.5 text-sm font-semibold text-heading">
+            <CircleCheck aria-hidden className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+            {fillStatusLabel(fillStatus)}
           </p>
           <p className="mt-1 text-muted">
-            {(fillResult.limitations as string[] | undefined)?.join(" · ")}
+            {fillResult.submit_clicked
+              ? "Submit was clicked. Check the employer form carefully."
+              : "Nothing was submitted."}
           </p>
-          {fillResult.status === "filled_pending_review" && (
-            <ul className="mt-2 space-y-1">
-              {(fillResult.filled_fields as { label: string; filled: boolean; skipped_reason?: string | null }[]).map((field, index) => (
-                <li key={index}>{field.label} · {field.filled ? "Verified in Chrome" : field.skipped_reason}</li>
+          {(fillResult.limitations as string[] | undefined)?.length ? (
+            <ul className="mt-1.5 list-disc space-y-0.5 pl-4 text-muted">
+              {(fillResult.limitations as string[]).map((l) => (
+                <li key={l}>{l}</li>
               ))}
             </ul>
-          )}
-        </div>
-      )}
+          ) : null}
+          {fillStatus === "filled_pending_review" ? (
+            <ul className="mt-2 divide-y divide-slate-200/70 dark:divide-white/10">
+              {(fillResult.filled_fields as { label: string; filled: boolean; skipped_reason?: string | null }[]).map(
+                (field, index) => (
+                  <li key={index} className="flex items-center justify-between gap-2 py-1.5">
+                    <span className="min-w-0 truncate text-body" title={field.label}>
+                      {field.label}
+                    </span>
+                    {field.filled ? (
+                      <Badge tone="success">Filled</Badge>
+                    ) : (
+                      <span className="shrink-0 text-muted">{field.skipped_reason ? cleanReason(field.skipped_reason) : "Skipped"}</span>
+                    )}
+                  </li>
+                ),
+              )}
+            </ul>
+          ) : null}
+        </section>
+      ) : null}
     </div>
   );
 }
 
-function AssistBtn({
+function plural(n: number, one: string, many = `${one}s`) {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+function ExternalAnchor({ href }: { href: string }) {
+  let display = href;
+  try {
+    const u = new URL(href);
+    display = `${u.hostname.replace(/^www\./, "")}${u.pathname === "/" ? "" : u.pathname}`;
+  } catch {
+    /* keep raw */
+  }
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noreferrer"
+      title={href}
+      className="inline-flex max-w-full items-center gap-1 rounded font-medium text-sky-700 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-sky-500/40 dark:text-sky-300"
+    >
+      <span className="truncate">{display}</span>
+      <ExternalLink aria-hidden className="h-3 w-3 shrink-0" />
+    </a>
+  );
+}
+
+function Disclosure({
+  label,
+  className,
   children,
-  onClick,
-  busy,
-  icon,
 }: {
+  label: string;
+  className?: string;
   children: React.ReactNode;
-  onClick: () => void;
-  busy?: boolean;
-  icon: React.ReactNode;
 }) {
   return (
-    <button
-      type="button"
-      disabled={!!busy}
-      onClick={onClick}
-      className={cn(
-        "inline-flex items-center gap-1.5 rounded-full bg-indigo-600 px-3 py-1.5 text-[11px] font-bold text-white shadow-sm hover:bg-indigo-500 disabled:opacity-60",
-      )}
-    >
-      {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : icon}
-      {children}
-    </button>
+    <details className={cn("group", className)}>
+      <summary
+        className={cn(
+          "-ml-1 inline-flex h-7 cursor-pointer list-none items-center gap-1 rounded-lg px-1 text-xs font-medium text-slate-600 outline-none transition-colors",
+          "hover:text-slate-900 focus-visible:ring-2 focus-visible:ring-sky-500/40 dark:text-slate-300 dark:hover:text-white [&::-webkit-details-marker]:hidden",
+        )}
+      >
+        <ChevronDown aria-hidden className="h-3.5 w-3.5 transition group-open:rotate-180" />
+        {label}
+      </summary>
+      <div className="mt-1.5">{children}</div>
+    </details>
+  );
+}
+
+const KNOCKOUT_LABELS: Record<string, string> = {
+  sponsorship: "Sponsorship",
+  work_authorization: "Work authorization",
+  salary: "Salary",
+  degree: "Degree",
+  years_experience: "Years of experience",
+  location: "Location",
+  clearance: "Security clearance",
+};
+
+function knockoutCategory(category: string): string {
+  return KNOCKOUT_LABELS[category] ?? humanizeKey(category);
+}
+
+function cleanKnockoutMessage(message: string): string {
+  return message
+    .replace(/\s*[(\[]?\s*warn[- ]only\s*[)\]]?\s*[.;:—–-]?/gi, " ")
+    .replace(/\bJD\b/g, "job description")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+function dedupeWarnings(warnings: KnockoutWarning[]): KnockoutWarning[] {
+  const seen = new Set<string>();
+  return warnings.filter((w) => {
+    const key = `${w.category}|${cleanKnockoutMessage(w.message)}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+function fieldSourceLabel(source: string | null | undefined, status: string | null | undefined): string {
+  if (source) return /^[a-z0-9]+(?:_[a-z0-9]+)+$/.test(source) ? humanizeKey(source) : source;
+  switch (status) {
+    case "needs_input":
+      return "Your input";
+    case "attachment":
+      return "Attachment";
+    case "proposed":
+      return "Proposed";
+    default:
+      return "Optional, left blank";
+  }
+}
+
+function cleanReason(reason: string): string {
+  return /^[a-z0-9]+(?:_[a-z0-9]+)+$/.test(reason) ? humanizeKey(reason) : reason;
+}
+
+const FILL_STATUS_LABELS: Record<string, string> = {
+  filled_pending_review: "Filled in Chrome, waiting for your review",
+  dry_run: "Test run, nothing filled",
+  scraped: "Form read",
+  no_form: "No form found",
+};
+
+function fillStatusLabel(status: string): string {
+  return FILL_STATUS_LABELS[status] ?? (status ? humanizeKey(status) : "Form fill finished");
+}
+
+/** "Your standing answer (CANDIDATE_WORK_AUTHORIZED_US)." → "Your standing answer." */
+function cleanNote(note: string): string {
+  return note
+    .replace(/\s*\((?:CANDIDATE|OPENROLE)_[A-Z0-9_]+\)/g, "")
+    .replace(/\s*\(score\s+[\d.]+\)/i, "")
+    .trim();
+}
+
+const ANSWERS_SHOWN = 8;
+
+function AnswerList({ answers, toneNotes }: { answers: DraftAnswer[]; toneNotes: string }) {
+  const [open, setOpen] = useState(false);
+  const shown = useMemo(
+    () => (open || answers.length <= ANSWERS_SHOWN + 1 ? answers : answers.slice(0, ANSWERS_SHOWN)),
+    [answers, open],
+  );
+  const needYou = answers.filter((a) => !a.answer?.trim()).length;
+
+  return (
+    <section aria-label="Drafted answers">
+      <div className="mb-2 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+        <h3 className="flex items-baseline gap-1.5 text-xs font-semibold text-heading">
+          Drafted answers
+          <span className="font-normal tabular-nums text-muted">{answers.length}</span>
+        </h3>
+        {needYou ? <span className="text-[11px] text-amber-700 dark:text-amber-300">{needYou} need your answer</span> : null}
+      </div>
+      {toneNotes ? <p className="mb-2 max-w-[75ch] text-xs text-muted">Tone: {toneNotes}</p> : null}
+      <ul className="divide-y divide-slate-200/70 rounded-xl border border-slate-200/70 dark:divide-white/10 dark:border-white/10">
+        {shown.map((a, i) => {
+          const answer = a.answer?.trim();
+          const note = a.notes ? cleanNote(a.notes) : "";
+          // STAR matches only matter once there is an answer; the id stays in the tooltip.
+          const showStar = Boolean(answer && a.star_story_id) && !/STAR match/i.test(a.notes ?? "");
+          return (
+            <li key={`${i}-${a.question}`} className="px-3 py-2.5">
+              <p className="text-sm font-medium leading-snug text-heading">{a.question}</p>
+              {answer ? (
+                <p className="mt-1 max-w-[75ch] whitespace-pre-wrap text-sm leading-relaxed text-body">{answer}</p>
+              ) : (
+                <p className="mt-1 flex gap-1.5 text-sm text-amber-800 dark:text-amber-300">
+                  <TriangleAlert aria-hidden className="mt-[3px] h-3.5 w-3.5 shrink-0" />
+                  <span className="min-w-0">{note || "Answer this yourself."}</span>
+                </p>
+              )}
+              {(answer && note) || showStar ? (
+                <p className="mt-1 text-[11px] text-muted" title={a.star_story_id ?? undefined}>
+                  {[showStar ? `STAR story${a.star_score != null ? `, score ${a.star_score}` : ""}` : null, answer ? note : null]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </p>
+              ) : null}
+            </li>
+          );
+        })}
+      </ul>
+      {shown.length < answers.length || open ? (
+        <Button
+          variant="ghost"
+          size="sm"
+          className="mt-1"
+          aria-expanded={open}
+          icon={<ChevronDown className={cn("h-3.5 w-3.5 transition", open && "rotate-180")} />}
+          onClick={() => setOpen((v) => !v)}
+        >
+          {open ? "Show less" : `Show all ${answers.length} answers`}
+        </Button>
+      ) : null}
+    </section>
   );
 }

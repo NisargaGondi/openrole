@@ -1,28 +1,43 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+} from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ExternalLink, Radio, Radar, Search, Trash2, X } from "lucide-react";
+import { Ban, Briefcase, ExternalLink, Radar, Search, SearchX, Trash2, X, Zap } from "lucide-react";
 import { ActivityFeed } from "@/components/signal/ActivityFeed";
 import { CompanyLogo } from "@/components/signal/CompanyLogo";
 import { JobArtifactPane } from "@/components/signal/JobArtifactPane";
 import { NextActionBanner } from "@/components/signal/NextActionBanner";
 import { VisaTags } from "@/components/signal/VisaTags";
 import { SplitGroup, SplitHandle, SplitPanel } from "@/components/signal/SplitLayout";
-import { api, JOB_LIST_STATUS_FILTERS } from "@/lib/api";
-import { formatJobDate } from "@/lib/formatDate";
+import { Badge, Button, EmptyState, IconButton, Skeleton } from "@/components/signal/ui";
+import { api } from "@/lib/api";
+import { FilterChip, FilterMenu, Select, type FilterOption } from "@/components/signal/FilterControls";
 import {
   DEFAULT_JOB_ARTIFACT,
   normalizeArtifactKey,
   type JobArtifactKey,
 } from "@/lib/jobArtifacts";
-import { evalDealbreakers, filterAndSortJobs, JOB_SORT_OPTIONS, type JobSortKey } from "@/lib/jobSort";
+import {
+  evalDealbreakers,
+  evalScore,
+  filterAndSortJobs,
+  JOB_SORT_OPTIONS,
+  type JobSortKey,
+} from "@/lib/jobSort";
 import {
   jobKanbanColumn,
-  JOB_PIPELINE_FILTERS,
+  KANBAN_COLUMNS,
   normalizePipelineFilter,
-  PIPELINE_STAGE_STYLES,
   type KanbanColumnId,
 } from "@/lib/kanban";
 import { prefetchResumeOptions } from "@/lib/resumeOptions";
@@ -39,33 +54,308 @@ import { useNarrow } from "@/lib/useNarrow";
 import type { ActivityLine, Job, JobDetail } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
+/** Rows rendered up front, and added each time the list is scrolled near its end. */
+const PAGE_SIZE = 60;
+
+/** Link styled like <Button variant="secondary" size="sm"> (Button renders a <button>). */
+const LINK_BUTTON_SM =
+  "inline-flex h-7 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg border border-slate-200/80 bg-white/60 px-2.5 text-[11px] font-semibold text-slate-700 outline-none transition hover:border-slate-300 hover:bg-white/90 hover:text-slate-900 dark:hover:text-white focus-visible:ring-2 focus-visible:ring-sky-500/40 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-200 dark:hover:border-white/20 dark:hover:bg-white/[0.08]";
+
+/** Link styled like <IconButton> (IconButton renders a <button>). */
+const ICON_LINK =
+  "inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-slate-400 outline-none transition hover:bg-slate-100/80 hover:text-slate-700 focus-visible:ring-2 focus-visible:ring-sky-500/40 dark:hover:bg-white/[0.06] dark:hover:text-slate-200";
+
+function sentenceCase(label: string): string {
+  return label.charAt(0).toUpperCase() + label.slice(1).toLowerCase();
+}
+
+const STAGE_OPTIONS: FilterOption[] = KANBAN_COLUMNS.map(({ id, label, color }) => ({
+  value: id,
+  label: sentenceCase(label),
+  color,
+}));
+
+const BLOCKED_APPLY_HOSTS = /linkedin\.com|indeed\.com|joinhandshake\.com/i;
+
+/** Employer posting first; job boards only when nothing else is known. */
+function postingHref(j: Job): string | null {
+  return (
+    [j.ats?.apply_url, j.apply_url, j.source_url].find((u) => u && !BLOCKED_APPLY_HOSTS.test(u)) ||
+    j.apply_url ||
+    j.ats?.apply_url ||
+    j.source_url ||
+    null
+  );
+}
+
+function parseDate(iso: string | null | undefined): Date | null {
+  if (!iso) return null;
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function fullDate(d: Date): string {
+  return d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+}
+
+function shortDate(d: Date): string {
+  const sameYear = d.getFullYear() === new Date().getFullYear();
+  return d.toLocaleDateString(undefined, sameYear ? { month: "short", day: "numeric" } : {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  });
+}
+
+function ageLabel(days: number): string {
+  if (days <= 0) return "today";
+  if (days === 1) return "yesterday";
+  if (days < 14) return `${days} days ago`;
+  if (days < 60) return `${Math.floor(days / 7)} weeks ago`;
+  if (days < 365) return `${Math.floor(days / 30)} months ago`;
+  const years = Math.floor(days / 365);
+  return years === 1 ? "a year ago" : `${years} years ago`;
+}
+
+function postedLabel(job: Job): string {
+  const days = job.rank?.age_days;
+  if (job.rank?.date_unknown || job.posted_at == null || days == null) return "Post date unknown";
+  return `Posted ${ageLabel(days)}`;
+}
+
+function scoutedLabel(iso: string | null | undefined): string | null {
+  const d = parseDate(iso);
+  if (!d) return null;
+  const today = new Date();
+  const startOfDay = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diff = Math.round((startOfDay(today) - startOfDay(d)) / 86_400_000);
+  if (diff === 0) return "Scouted today";
+  if (diff === 1) return "Scouted yesterday";
+  return `Scouted ${shortDate(d)}`;
+}
+
+function rowMetaTitle(job: Job): string {
+  const posted = parseDate(job.posted_at);
+  const scouted = parseDate(job.created_at);
+  return [
+    job.company,
+    posted ? `Posted ${fullDate(posted)}` : "Post date unknown",
+    scouted ? `Scouted ${fullDate(scouted)}` : null,
+    job.locations?.length ? job.locations.join("; ") : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+/** Qualify score (0–5) as a quiet tag; a dealbreaker turns it rose with a stop icon. */
 function EvalScore({ job }: { job: Job }) {
-  const raw = job.evaluation?.score ?? job.evaluation?.machine_summary?.score;
-  if (raw == null || !Number.isFinite(Number(raw))) return null;
-  const n = Number(raw);
+  const n = evalScore(job);
+  if (n == null) return null;
   const stops = evalDealbreakers(job);
   const decision = job.evaluation?.machine_summary?.final_decision;
+  const tone = stops.length ? "danger" : n >= 4 ? "success" : n >= 3.5 ? "warn" : "neutral";
   return (
-    <span
+    <Badge
+      tone={tone}
+      icon={stops.length ? <Ban className="h-3 w-3" aria-hidden /> : undefined}
       title={
         stops.length
-          ? `Qualify fit score · dealbreaker: ${stops[0]}`
-          : `Qualify fit score${decision ? ` · ${decision}` : ""}`
+          ? `Qualify score ${n.toFixed(1)} of 5. Dealbreaker: ${stops[0]}`
+          : `Qualify score ${n.toFixed(1)} of 5${decision ? `. ${decision}` : ""}`
       }
-      className={cn(
-        "inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-bold tabular-nums",
-        stops.length
-          ? "bg-rose-100 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300"
-          : n >= 4
-            ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300"
-            : n >= 3.5
-              ? "bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300"
-              : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300",
-      )}
+      className="tabular-nums"
     >
       {n.toFixed(1)}
-      {stops.length ? " ✕" : ""}
-    </span>
+      {stops.length ? <span className="sr-only">, dealbreaker</span> : null}
+    </Badge>
+  );
+}
+
+type JobRowProps = {
+  job: Job;
+  active: boolean;
+  confirmDelete: boolean;
+  onSelect: (id: string) => void;
+  onStageChange: (job: Job, column: KanbanColumnId) => void;
+  onAskDelete: (id: string | null) => void;
+  onDelete: (job: Job) => void;
+};
+
+const JobRow = memo(function JobRow({
+  job,
+  active,
+  confirmDelete,
+  onSelect,
+  onStageChange,
+  onAskDelete,
+  onDelete,
+}: JobRowProps) {
+  const href = postingHref(job);
+  const scouted = scoutedLabel(job.created_at);
+  const stopRow = {
+    onClick: (e: ReactMouseEvent) => e.stopPropagation(),
+    onKeyDown: (e: ReactKeyboardEvent) => e.stopPropagation(),
+  };
+
+  return (
+    <div
+      data-job-id={job.id}
+      onClick={() => onSelect(job.id)}
+      className={cn(
+        "group relative cursor-pointer rounded-xl px-3 py-2.5 transition-colors",
+        active
+          ? "bg-sky-500/[0.08] ring-1 ring-inset ring-sky-500/25 dark:bg-sky-400/[0.08] dark:ring-sky-400/25"
+          : "hover:bg-slate-500/[0.06] dark:hover:bg-white/[0.04]",
+      )}
+    >
+      <div className="flex gap-2.5">
+        <CompanyLogo domain={job.company_domain} company={job.company} size={32} className="mt-0.5" />
+        <div className="@container min-w-0 flex-1">
+          {/* Real button so the row is reachable by keyboard; its click bubbles to the row. */}
+          <button
+            type="button"
+            title={job.title}
+            aria-current={active ? "true" : undefined}
+            className="block w-full rounded text-left [overflow-wrap:anywhere] text-sm font-semibold text-heading outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40"
+          >
+            {job.title}
+          </button>
+          {job.locations?.length ? <p className="mt-0.5 text-xs text-body [overflow-wrap:anywhere]">{job.locations.join(" · ")}</p> : null}
+          <p className="mt-0.5 text-xs text-muted" title={rowMetaTitle(job)}>
+            {job.company ? <span className="font-medium text-body">{job.company}</span> : null}
+            {job.company ? " · " : null}
+            {postedLabel(job)}
+            {scouted ? ` · ${scouted}` : null}
+          </p>
+          <div className="mt-1.5 flex min-h-7 items-center gap-1.5">
+            <div {...stopRow} className="shrink-0">
+              <Select
+                label={`Pipeline stage for ${job.title}`}
+                variant="pill"
+                size="sm"
+                value={jobKanbanColumn(job)}
+                options={STAGE_OPTIONS}
+                className="max-w-[10rem]"
+                onChange={(value) => onStageChange(job, value as KanbanColumnId)}
+              />
+            </div>
+            <span className="shrink-0">
+              <EvalScore job={job} />
+            </span>
+            <VisaTags visa={job.visa} size="sm" limit={2} className="hidden min-w-0 flex-nowrap overflow-hidden @[19rem]:flex" />
+            <div
+              data-job-row-actions
+              {...stopRow}
+              className={cn(
+                "ml-auto flex shrink-0 items-center transition-opacity",
+                active || confirmDelete
+                  ? "opacity-100"
+                  : "opacity-0 group-focus-within:opacity-100 group-hover:opacity-100",
+              )}
+            >
+              <Link
+                href={`/?job=${job.id}&step=qualify`}
+                title="Open in Signal"
+                aria-label="Open in Signal"
+                onClick={() => saveSession({ jobId: job.id, step: "qualify" })}
+                className={ICON_LINK}
+              >
+                <Zap className="h-3.5 w-3.5" />
+              </Link>
+              {href ? (
+                <a
+                  href={href}
+                  target="_blank"
+                  rel="noreferrer"
+                  title="Open the posting"
+                  aria-label="Open the posting"
+                  className={ICON_LINK}
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </a>
+              ) : null}
+              <IconButton
+                label="Delete role"
+                tone="danger"
+                icon={<Trash2 className="h-3.5 w-3.5" />}
+                aria-expanded={confirmDelete}
+                onClick={() => onAskDelete(confirmDelete ? null : job.id)}
+              />
+            </div>
+          </div>
+          {confirmDelete ? (
+            <div
+              data-job-row-actions
+              {...stopRow}
+              role="alertdialog"
+              aria-label="Delete this role?"
+              className="mt-2 flex flex-wrap items-center gap-2 rounded-xl bg-rose-500/[0.07] px-3 py-2 ring-1 ring-inset ring-rose-500/20"
+            >
+              <p className="min-w-0 flex-1 text-xs text-body">
+                <span className="font-semibold text-heading">Delete this role?</span> Its drafts go too.
+                This can&apos;t be undone.
+              </p>
+              <div className="flex shrink-0 gap-1.5">
+                <Button size="sm" variant="ghost" onClick={() => onAskDelete(null)}>
+                  Cancel
+                </Button>
+                <Button size="sm" variant="danger" onClick={() => onDelete(job)}>
+                  Delete
+                </Button>
+              </div>
+            </div>
+          ) : null}
+        </div>
+      </div>
+    </div>
+  );
+});
+
+function RowSkeleton() {
+  return (
+    <div className="flex gap-2.5 px-3 py-2.5" aria-hidden>
+      <Skeleton className="h-8 w-8 shrink-0 rounded-lg" />
+      <div className="min-w-0 flex-1 space-y-2">
+        <Skeleton className="h-3.5 w-3/4" />
+        <Skeleton className="h-3 w-1/2" />
+        <div className="flex gap-1.5 pt-0.5">
+          <Skeleton className="h-6 w-24 rounded-full" />
+          <Skeleton className="h-5 w-10 rounded-full" />
+          <Skeleton className="h-5 w-16 rounded-full" />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function DetailSkeleton() {
+  return (
+    <div className="flex h-full min-h-0 flex-col gap-2" aria-busy aria-label="Loading role">
+      <div className="glass flex shrink-0 items-center gap-3 rounded-2xl px-3 py-2.5">
+        <Skeleton className="h-8 w-8 rounded-lg" />
+        <div className="flex-1 space-y-1.5">
+          <Skeleton className="h-3 w-20" />
+          <Skeleton className="h-3.5 w-48" />
+        </div>
+        <Skeleton className="h-7 w-24 rounded-lg" />
+      </div>
+      <div className="glass min-h-0 flex-1 rounded-2xl">
+        <div className="flex items-start gap-3 border-b glass-divider px-4 py-3">
+          <Skeleton className="h-9 w-9 rounded-xl" />
+          <div className="flex-1 space-y-2">
+            <Skeleton className="h-3 w-24" />
+            <Skeleton className="h-4 w-2/3" />
+            <Skeleton className="h-3 w-40" />
+          </div>
+        </div>
+        <div className="space-y-2.5 p-4">
+          <Skeleton className="h-8 w-56 rounded-lg" />
+          {["w-full", "w-11/12", "w-full", "w-4/5", "w-full", "w-3/4", "w-10/12", "w-2/3"].map((w, i) => (
+            <Skeleton key={i} className={cn("h-3", w)} />
+          ))}
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -73,10 +363,15 @@ export function JobsWorkspace() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const narrow = useNarrow();
+  const [mobileView, setMobileView] = useState<"Roles" | "Details" | "Activity">(() =>
+    searchParams.has("job") || searchParams.has("view") ? "Details" : "Roles",
+  );
 
   const [jobs, setJobs] = useState<Job[]>([]);
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [artifact, setArtifact] = useState<JobArtifactKey>(DEFAULT_JOB_ARTIFACT);
+  const detailRequest = useRef(0);
   const [detail, setDetail] = useState<JobDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
@@ -88,19 +383,28 @@ export function JobsWorkspace() {
   const [listError, setListError] = useState<string | null>(null);
   const [filtersReady, setFiltersReady] = useState(false);
   const [query, setQuery] = useState("");
-  const [statusFilter, setStatusFilter] = useState<string>("all");
+  const [statusFilters, setStatusFilters] = useState<string[]>([]);
   const [sort, setSort] = useState<JobSortKey>("newest");
   const [freshOnly, setFreshOnly] = useState(false);
   const [startupsOnly, setStartupsOnly] = useState(false);
   const [grad2026, setGrad2026] = useState(false);
   const [grad2027, setGrad2027] = useState(false);
   const [newGradOnly, setNewGradOnly] = useState(false);
+  const [strongOnly, setStrongOnly] = useState(false);
+  const [noDealbreakers, setNoDealbreakers] = useState(false);
   const [pollActivity, setPollActivity] = useState(false);
   /** When set, show inline delete confirm for this job id. */
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const sentinelRef = useRef<HTMLDivElement>(null);
 
   const fromUrlJob = searchParams.get("job");
   const fromUrlView = searchParams.get("view");
+  // Read inside loadJobs without making it change (and every row re-render) on each URL sync.
+  const urlJobRef = useRef(fromUrlJob);
+  useEffect(() => {
+    urlJobRef.current = fromUrlJob;
+  }, [fromUrlJob]);
 
   const persist = useCallback(
     (jobId: string | null, view: JobArtifactKey) => {
@@ -117,17 +421,28 @@ export function JobsWorkspace() {
     [router],
   );
 
+  const pushLog = useCallback((message: string, job?: Pick<Job, "id" | "company" | "title"> | null) => {
+    setLocalLogs((prev) => [
+      ...prev.slice(-20),
+      { message, company: job?.company ?? null, role: job?.title ?? null, job_id: job?.id ?? null },
+    ]);
+  }, []);
+
   const loadJobs = useCallback(async () => {
     try {
       const { jobs: list } = await api.jobs();
+      const urlJob = urlJobRef.current;
       setJobs(list);
       setListError(null);
+      // Keep an explicit ?job= or the current role. Otherwise leave it empty: the first
+      // row of the filtered, sorted list is picked below (the API order is not the list order).
       setSelectedId((current) => {
-        const preferred = fromUrlJob ?? current;
+        const preferred = urlJob ?? current;
         if (preferred && list.some((j) => j.id === preferred)) return preferred;
-        return list[0]?.id ?? null;
+        if (current && list.some((j) => j.id === current)) return current;
+        return null;
       });
-      if (fromUrlJob && !list.some((j) => j.id === fromUrlJob)) {
+      if (urlJob && !list.some((j) => j.id === urlJob)) {
         saveSession({ jobId: null });
       }
     } catch (e) {
@@ -135,15 +450,18 @@ export function JobsWorkspace() {
     } finally {
       setLoading(false);
     }
-  }, [fromUrlJob]);
+  }, []);
 
   const loadDetail = useCallback(async (id: string) => {
+    const request = ++detailRequest.current;
     setDetailLoading(true);
     setDetailError(null);
     try {
       const d = await api.job(id);
+      if (request !== detailRequest.current) return;
       setDetail(d);
     } catch (e) {
+      if (request !== detailRequest.current) return;
       const msg = e instanceof Error ? e.message : String(e);
       setDetail(null);
       // Stale ?job= after wipe / delete — clear selection instead of crashing the page.
@@ -157,7 +475,7 @@ export function JobsWorkspace() {
       setDetailError(msg || "Failed to load role details");
       console.warn("loadDetail failed:", msg);
     } finally {
-      setDetailLoading(false);
+      if (request === detailRequest.current) setDetailLoading(false);
     }
   }, []);
 
@@ -174,13 +492,15 @@ export function JobsWorkspace() {
   useEffect(() => {
     const prefs = loadJobsFilterPrefs();
     setQuery(prefs.query);
-    setStatusFilter(normalizePipelineFilter(prefs.statusFilter));
+    setStatusFilters(prefs.statusFilters.map(normalizePipelineFilter));
     setSort(prefs.sort);
     setFreshOnly(prefs.freshOnly);
     setStartupsOnly(prefs.startupsOnly);
     setGrad2026(prefs.grad2026);
     setGrad2027(prefs.grad2027);
     setNewGradOnly(prefs.newGradOnly);
+    setStrongOnly(prefs.strongOnly);
+    setNoDealbreakers(prefs.noDealbreakers);
     setPollActivity(loadLiveUpdatePrefs().pollActivity);
     setFiltersReady(true);
     void loadJobs();
@@ -193,25 +513,29 @@ export function JobsWorkspace() {
     if (!filtersReady) return;
     const prefs: JobsFilterPrefs = {
       query,
-      statusFilter,
+      statusFilters,
       sort,
       freshOnly,
       startupsOnly,
       grad2026,
       grad2027,
       newGradOnly,
+      strongOnly,
+      noDealbreakers,
     };
     saveJobsFilterPrefs(prefs);
   }, [
     filtersReady,
     query,
-    statusFilter,
+    statusFilters,
     sort,
     freshOnly,
     startupsOnly,
     grad2026,
     grad2027,
     newGradOnly,
+    strongOnly,
+    noDealbreakers,
   ]);
 
   useVisibleInterval(refreshActivity, 8000, pollActivity);
@@ -237,7 +561,10 @@ export function JobsWorkspace() {
     }
     // Clear stale pane immediately so we never show another job's artifacts.
     setDetail((prev) => (prev && prev.job.id === selectedId ? prev : null));
-    queueMicrotask(() => void loadDetail(selectedId));
+    void loadDetail(selectedId);
+    return () => {
+      detailRequest.current += 1;
+    };
   }, [selectedId, loadDetail]);
 
   useEffect(() => {
@@ -274,38 +601,161 @@ export function JobsWorkspace() {
     () =>
       filterAndSortJobs(jobs, {
         query,
-        status: statusFilter,
+        statuses: statusFilters,
         sort,
         gradYears,
         newGradOnly,
         minRelevance: null,
         freshOnly,
         startupsOnly,
+        minEval: strongOnly ? 4 : null,
+        noDealbreakers,
       }),
-    [jobs, query, statusFilter, sort, gradYears, newGradOnly, freshOnly, startupsOnly],
+    [
+      jobs,
+      query,
+      statusFilters,
+      sort,
+      gradYears,
+      newGradOnly,
+      freshOnly,
+      startupsOnly,
+      strongOnly,
+      noDealbreakers,
+    ],
   );
 
-  const updatePipelineStage = async (jobId: string, column: KanbanColumnId) => {
-    const res = await api.updateJobKanbanColumn(jobId, column);
-    setJobs((prev) => prev.map((j) => (j.id === jobId ? { ...j, ...res.job } : j)));
+  // No explicit role: open the first row the user actually sees (filtered + sorted).
+  // A role that a filter later hides stays open; nothing re-selects until it is cleared.
+  // (Adjusting state while rendering, as React recommends over an effect.)
+  if (!loading && !selectedId && filtered.length) {
+    setSelectedId(filtered[0].id);
+  }
+
+  // New filters, sort or search: start again at the top with the first page.
+  const listKey = [
+    query.trim(),
+    statusFilters.join(","),
+    sort,
+    freshOnly,
+    startupsOnly,
+    grad2026,
+    grad2027,
+    newGradOnly,
+    strongOnly,
+    noDealbreakers,
+  ].join("|");
+  const [renderedKey, setRenderedKey] = useState(listKey);
+  if (renderedKey !== listKey) {
+    setRenderedKey(listKey);
+    setVisibleCount(PAGE_SIZE);
+  }
+  useEffect(() => {
+    listRef.current?.scrollTo({ top: 0 });
+  }, [listKey]);
+
+  // Always render far enough to include the open role, so it can be scrolled to.
+  const selectedIndex = selectedId ? filtered.findIndex((j) => j.id === selectedId) : -1;
+  const renderCount = Math.min(filtered.length, Math.max(visibleCount, selectedIndex + 1 + 10));
+  const hasMore = renderCount < filtered.length;
+
+  // Render more rows as the end of the list comes near. Re-observing after each page
+  // makes the observer report again if the sentinel is still on screen.
+  useEffect(() => {
+    const root = listRef.current;
+    const el = sentinelRef.current;
+    if (!hasMore || !root || !el) return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setVisibleCount((c) => Math.max(c, renderCount) + PAGE_SIZE);
+        }
+      },
+      { root, rootMargin: "0px 0px 600px 0px" },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [hasMore, renderCount]);
+
+  // Bring the open role into view when it is chosen from the URL or picked automatically.
+  useEffect(() => {
+    if (loading || !selectedId) return;
+    const raf = requestAnimationFrame(() => {
+      listRef.current
+        ?.querySelector<HTMLElement>(`[data-job-id="${CSS.escape(selectedId)}"]`)
+        ?.scrollIntoView({ block: "nearest" });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [selectedId, loading]);
+
+  const stageOptions = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const j of jobs) {
+      const col = jobKanbanColumn(j);
+      counts.set(col, (counts.get(col) ?? 0) + 1);
+    }
+    return STAGE_OPTIONS.map((o) => ({ ...o, count: counts.get(o.value) ?? 0 }));
+  }, [jobs]);
+
+  const filtersActive =
+    statusFilters.length > 0 ||
+    freshOnly ||
+    startupsOnly ||
+    grad2026 ||
+    grad2027 ||
+    newGradOnly ||
+    strongOnly ||
+    noDealbreakers;
+  const narrowed = filtersActive || Boolean(query.trim());
+
+  const clearFilters = () => {
+    setStatusFilters([]);
+    setFreshOnly(false);
+    setStartupsOnly(false);
+    setGrad2026(false);
+    setGrad2027(false);
+    setNewGradOnly(false);
+    setStrongOnly(false);
+    setNoDealbreakers(false);
   };
 
-  const selectJob = (id: string) => {
+  const updatePipelineStage = useCallback(
+    async (job: Job, column: KanbanColumnId) => {
+      try {
+        const res = await api.updateJobKanbanColumn(job.id, column);
+        setJobs((prev) => prev.map((j) => (j.id === job.id ? { ...j, ...res.job } : j)));
+      } catch (e) {
+        pushLog(`Couldn't change the stage: ${e instanceof Error ? e.message : String(e)}`, job);
+      }
+    },
+    [pushLog],
+  );
+
+  const deleteRole = useCallback(
+    async (job: Job) => {
+      setPendingDeleteId(null);
+      try {
+        await api.deleteJob(job.id);
+      } catch (e) {
+        pushLog(`Couldn't delete the role: ${e instanceof Error ? e.message : String(e)}`, job);
+        return;
+      }
+      setSelectedId((cur) => (cur === job.id ? null : cur));
+      setDetail((d) => (d?.job.id === job.id ? null : d));
+      await loadJobs();
+    },
+    [loadJobs, pushLog],
+  );
+
+  const selectJob = useCallback((id: string) => {
+    setMobileView("Details");
     setSelectedId(id);
     setArtifact(DEFAULT_JOB_ARTIFACT);
     saveSession({ jobId: id, step: "role" });
-  };
+  }, []);
 
   const onLog = (msg: string) => {
-    setLocalLogs((prev) => [
-      ...prev.slice(-20),
-      {
-        message: msg,
-        company: detail?.job.company ?? null,
-        role: detail?.job.title ?? null,
-        job_id: detail?.job.id ?? selectedId,
-      },
-    ]);
+    pushLog(msg, detail?.job ?? (selectedId ? { id: selectedId, company: null, title: "" } : null));
     void refreshActivity();
   };
 
@@ -319,428 +769,356 @@ export function JobsWorkspace() {
       level: "info",
       icon: "dot",
       company: entry.company,
-      role: entry.role,
+      role: entry.role || null,
       job_id: entry.job_id,
     })),
   ];
 
-  if (loading) {
-    return <p className="py-20 text-center text-slate-500">Loading jobs…</p>;
+  const countLabel = loading
+    ? null
+    : narrowed
+      ? `${filtered.length.toLocaleString()} of ${jobs.length.toLocaleString()}`
+      : jobs.length.toLocaleString();
+
+  const roles = (
+    <div className="glass flex h-full min-h-0 flex-col overflow-hidden rounded-2xl">
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b glass-divider px-3 py-2">
+        <h3 className="flex min-w-0 items-baseline gap-1.5 text-sm font-semibold text-heading">
+          Roles
+          {countLabel ? (
+            <span className="truncate text-xs font-normal tabular-nums text-muted">{countLabel}</span>
+          ) : (
+            <Skeleton className="h-3 w-10 self-center" />
+          )}
+        </h3>
+        <div className="flex shrink-0 items-center gap-1">
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-pressed={pollActivity}
+            title={
+              pollActivity
+                ? "Live activity is on: the feed refreshes every few seconds"
+                : "Refresh the activity feed every few seconds while this page is open"
+            }
+            onClick={() => {
+              const next = !pollActivity;
+              setPollActivity(next);
+              saveLiveUpdatePrefs({ ...loadLiveUpdatePrefs(), pollActivity: next });
+            }}
+            icon={
+              <span
+                aria-hidden
+                className={cn(
+                  "h-1.5 w-1.5 rounded-full",
+                  pollActivity ? "animate-pulse bg-emerald-500" : "bg-slate-400/70",
+                )}
+              />
+            }
+            className={cn(pollActivity && "text-emerald-700 dark:text-emerald-300")}
+          >
+            Live
+          </Button>
+          <Link href="/scout" className={LINK_BUTTON_SM} title="Find new roles or add a posting">
+            <Radar className="h-3.5 w-3.5" aria-hidden /> Scout
+          </Link>
+        </div>
+      </div>
+      <div className="shrink-0 space-y-2 border-b glass-divider px-3 py-2.5">
+        <div className="relative">
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search title, company, pay…"
+            aria-label="Search roles"
+            className="glass-input h-8 w-full rounded-lg pl-8 pr-9 text-sm"
+          />
+          {query ? (
+            <IconButton
+              label="Clear search"
+              icon={<X className="h-3.5 w-3.5" />}
+              onClick={() => setQuery("")}
+              className="absolute right-0.5 top-1/2 -translate-y-1/2"
+            />
+          ) : null}
+        </div>
+        <div className="flex gap-2">
+          <FilterMenu
+            label="Stage"
+            multiple
+            emptyText="All"
+            options={stageOptions}
+            selected={statusFilters}
+            onChange={setStatusFilters}
+            className="flex-1"
+          />
+          <FilterMenu
+            label="Sort"
+            align="right"
+            options={JOB_SORT_OPTIONS}
+            selected={[sort]}
+            onChange={(next) => next[0] && setSort(next[0] as JobSortKey)}
+            className="flex-1"
+          />
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <FilterChip
+            active={strongOnly}
+            onClick={() => setStrongOnly((v) => !v)}
+            title="Qualify score 4.0 or higher"
+          >
+            Score 4.0+
+          </FilterChip>
+          <FilterChip
+            active={noDealbreakers}
+            onClick={() => setNoDealbreakers((v) => !v)}
+            title="Hide roles where Qualify found a dealbreaker, such as a PhD, years of experience or clearance"
+          >
+            No dealbreakers
+          </FilterChip>
+          <FilterChip
+            active={freshOnly}
+            onClick={() => setFreshOnly((v) => !v)}
+            title="Posted in the last 30 days. Roles without a post date are hidden."
+          >
+            Last 30 days
+          </FilterChip>
+          <FilterChip
+            active={startupsOnly}
+            onClick={() => setStartupsOnly((v) => !v)}
+            title="Startups on your Scout target list"
+          >
+            Startups
+          </FilterChip>
+          <FilterChip active={newGradOnly} onClick={() => setNewGradOnly((v) => !v)}>
+            New grad
+          </FilterChip>
+          <FilterChip active={grad2026} onClick={() => setGrad2026((v) => !v)} title="Mentions 2026 graduates">
+            Class of 2026
+          </FilterChip>
+          <FilterChip active={grad2027} onClick={() => setGrad2027((v) => !v)} title="Mentions 2027 graduates">
+            Class of 2027
+          </FilterChip>
+          {filtersActive ? (
+            <Button variant="ghost" size="sm" onClick={clearFilters} className="ml-auto">
+              Clear
+            </Button>
+          ) : null}
+        </div>
+      </div>
+      <div
+        ref={listRef}
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-1.5"
+        aria-busy={loading || undefined}
+      >
+        {loading ? (
+          Array.from({ length: 8 }, (_, i) => <RowSkeleton key={i} />)
+        ) : listError && !jobs.length ? (
+          <EmptyState
+            icon={<SearchX className="h-4 w-4" />}
+            title="Couldn't load roles"
+            description={
+              <span title={listError}>The OpenRole API didn&apos;t respond. Check that it is running.</span>
+            }
+            action={
+              <Button
+                onClick={() => {
+                  setLoading(true);
+                  void loadJobs();
+                }}
+              >
+                Retry
+              </Button>
+            }
+          />
+        ) : !jobs.length ? (
+          <EmptyState
+            icon={<Briefcase className="h-4 w-4" />}
+            title="No roles yet"
+            description="Find new roles or add a job posting in Scout."
+            action={
+              <Link href="/scout" className={LINK_BUTTON_SM}>
+                <Radar className="h-3.5 w-3.5" aria-hidden /> Open Scout
+              </Link>
+            }
+          />
+        ) : !filtered.length ? (
+          <EmptyState
+            icon={<SearchX className="h-4 w-4" />}
+            title="No roles match"
+            description={
+              query.trim()
+                ? `Nothing matches “${query.trim()}” with these filters.`
+                : "Nothing matches these filters."
+            }
+            action={
+              <Button
+                onClick={() => {
+                  clearFilters();
+                  setQuery("");
+                }}
+              >
+                Clear search and filters
+              </Button>
+            }
+          />
+        ) : (
+          <div className="space-y-0.5">
+            {filtered.slice(0, renderCount).map((j) => (
+              <JobRow
+                key={j.id}
+                job={j}
+                active={j.id === selectedId}
+                confirmDelete={pendingDeleteId === j.id}
+                onSelect={selectJob}
+                onStageChange={updatePipelineStage}
+                onAskDelete={setPendingDeleteId}
+                onDelete={deleteRole}
+              />
+            ))}
+            {hasMore ? (
+              <div ref={sentinelRef}>
+                <RowSkeleton />
+                <RowSkeleton />
+              </div>
+            ) : null}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+
+  const details = detail && selectedId === detail.job.id ? (
+      <div className="flex h-full min-h-0 flex-col gap-2">
+        <NextActionBanner
+          className="shrink-0"
+          pipeline={detail.pipeline}
+          jobId={detail.job.id}
+          activeView={artifact}
+          onStepClick={(step) => {
+            const view =
+              step === "apply"
+                ? "resume"
+                : step === "apply_assist"
+                  ? "application"
+                  : step === "research" || step === "outreach"
+                    ? "people"
+                    : step === "qualify" || step === "people"
+                      ? step
+                      : artifact;
+            setArtifact(normalizeArtifactKey(view));
+          }}
+        />
+        <div className="min-h-0 flex-1">
+          <JobArtifactPane
+            detail={detail}
+            artifact={artifact}
+            onArtifactChange={setArtifact}
+            onRefresh={() => selectedId && loadDetail(selectedId).then(() => loadJobs())}
+            onLog={onLog}
+          />
+        </div>
+      </div>
+    ) : loading || (selectedId && detailLoading) || (selectedId && !detailError && !detail) ? (
+      <DetailSkeleton />
+    ) : (
+      <div className="glass flex h-full items-center justify-center rounded-2xl p-6">
+        {!jobs.length ? (
+          <EmptyState
+            icon={<Briefcase className="h-4 w-4" />}
+            title="Your saved roles show up here"
+            description="Each role gets its description, Qualify report, people and drafts."
+            action={
+              <Link href="/scout" className={LINK_BUTTON_SM}>
+                <Radar className="h-3.5 w-3.5" aria-hidden /> Open Scout
+              </Link>
+            }
+          />
+        ) : detailError && selectedId ? (
+          <EmptyState
+            icon={<SearchX className="h-4 w-4" />}
+            title="Couldn't load this role"
+            description={<span title={detailError}>Something went wrong while loading it.</span>}
+            action={<Button onClick={() => void loadDetail(selectedId)}>Retry</Button>}
+          />
+        ) : (
+          <EmptyState
+            icon={<Briefcase className="h-4 w-4" />}
+            title="Select a role"
+            description="Its description, reports and drafts open here."
+          />
+        )}
+      </div>
+    );
+
+  const feed = (
+    <ActivityFeed
+      lines={displayActivity}
+      onClear={() =>
+        api.clearActivity().then(() => {
+          setLocalLogs([]);
+          refreshActivity();
+        })
+      }
+      fillHeight
+      resizeKey="jobs-live-activity-v4"
+    />
+  );
+
+  if (narrow) {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col gap-2">
+        <div role="group" aria-label="Jobs views" className="glass grid shrink-0 grid-cols-3 gap-1 rounded-xl p-1">
+          {(["Roles", "Details", "Activity"] as const).map((name) => (
+            <button key={name} type="button" aria-pressed={mobileView === name}
+              onClick={() => setMobileView(name)}
+              className="min-h-10 rounded-lg text-sm font-medium text-muted aria-pressed:bg-slate-900/10 aria-pressed:text-heading dark:aria-pressed:bg-white/10">
+              {name}
+            </button>
+          ))}
+        </div>
+        <div className="flex min-h-0 flex-1 flex-col" hidden={mobileView !== "Roles"}>{roles}</div>
+        <div className="flex min-h-0 flex-1 flex-col" hidden={mobileView !== "Details"}>{details}</div>
+        <div className="flex min-h-0 flex-1 flex-col" hidden={mobileView !== "Activity"}>{feed}</div>
+      </div>
+    );
   }
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       <SplitGroup
         id="jobs-main-v5"
-        orientation={narrow ? "vertical" : "horizontal"}
+        orientation="horizontal"
         className="min-h-0 flex-1"
       >
         <SplitPanel
           id="jobs-roles"
-          defaultSize={narrow ? 38 : 32}
-          minSize={narrow ? 28 : 22}
-          maxSize={narrow ? 55 : 42}
+          defaultSize={32}
+          minSize={22}
+          maxSize={42}
         >
-        <div className="glass flex h-full min-h-0 flex-col overflow-hidden rounded-2xl">
-          <div className="flex shrink-0 items-center justify-between gap-2 border-b glass-divider px-3 py-2">
-            <h3 className="text-sm font-semibold text-heading">
-              Roles{" "}
-              <span className="font-normal text-slate-500">
-                ({filtered.length}
-                {query.trim() ? `/${jobs.length}` : ""})
-              </span>
-            </h3>
-            <Link
-              href="/scout"
-              className="inline-flex items-center gap-1 rounded-full bg-sky-50 px-2.5 py-1 text-[10px] font-semibold text-sky-700 dark:bg-sky-950/50 dark:text-sky-300"
-            >
-              <Radar className="h-3 w-3" /> Scout / ingest
-            </Link>
-          </div>
-          <div className="shrink-0 border-b glass-divider px-3 py-3 space-y-2.5">
-            <label className="mb-0 block text-[10px] font-bold uppercase tracking-wide text-slate-500">
-              Keyword
-            </label>
-            <div className="relative">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-              <input
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Title, company, pay…"
-                className="glass-input w-full rounded-xl py-2.5 pl-10 pr-10 text-sm"
-              />
-              {query ? (
-                <button
-                  type="button"
-                  onClick={() => setQuery("")}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-800"
-                  aria-label="Clear search"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              ) : null}
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              <label className="block">
-                <span className="mb-1 block text-[10px] font-bold uppercase tracking-wide text-slate-500">
-                  Pipeline stage
-                </span>
-                <select
-                  value={statusFilter}
-                  onChange={(e) => setStatusFilter(e.target.value)}
-                  className="w-full rounded-xl border-2 border-sky-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-800 shadow-sm dark:border-sky-500/40 dark:bg-slate-900 dark:text-white"
-                >
-                  <option value="all">All stages</option>
-                  {JOB_LIST_STATUS_FILTERS.map((s) => (
-                    <option key={s.value} value={s.value}>
-                      {s.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <div className="block">
-                <span className="mb-1 block text-[10px] font-bold uppercase tracking-wide text-slate-500">
-                  Sort
-                </span>
-                <select
-                  value={sort}
-                  onChange={(e) => setSort(e.target.value as JobSortKey)}
-                  className="w-full rounded-xl border border-sky-100 bg-white px-2.5 py-2 text-xs font-semibold text-slate-800 dark:border-sky-500/30 dark:bg-slate-900 dark:text-white"
-                >
-                  {JOB_SORT_OPTIONS.map((o) => (
-                    <option key={o.value} value={o.value}>
-                      {o.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-            <div className="flex flex-wrap items-center gap-3 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-              <label
-                className="inline-flex items-center gap-1.5"
-                title="Only roles with a known posted date within 30 days. Undated postings are excluded."
-              >
-                <input type="checkbox" checked={freshOnly} onChange={(e) => setFreshOnly(e.target.checked)} />
-                Fresh (≤30d)
-              </label>
-            </div>
-            <details className="text-[11px] text-slate-600 dark:text-slate-300">
-              <summary className="cursor-pointer select-none font-semibold text-slate-500 hover:text-slate-700 dark:hover:text-slate-200">
-                More filters
-              </summary>
-              <div className="mt-2 flex flex-wrap gap-3 font-semibold">
-                <label className="inline-flex items-center gap-1.5">
-                  <input type="checkbox" checked={grad2026} onChange={(e) => setGrad2026(e.target.checked)} />
-                  Grad 2026
-                </label>
-                <label className="inline-flex items-center gap-1.5">
-                  <input type="checkbox" checked={grad2027} onChange={(e) => setGrad2027(e.target.checked)} />
-                  Grad 2027
-                </label>
-                <label className="inline-flex items-center gap-1.5">
-                  <input type="checkbox" checked={newGradOnly} onChange={(e) => setNewGradOnly(e.target.checked)} />
-                  New-grad friendly
-                </label>
-                <label
-                  className="inline-flex items-center gap-1.5 text-sky-700 dark:text-sky-300"
-                  title="When off, Jobs won't poll the activity feed every few seconds. Pipeline/Path A still refresh when you start them."
-                >
-                  <input
-                    type="checkbox"
-                    checked={pollActivity}
-                    onChange={(e) => {
-                      const next = e.target.checked;
-                      setPollActivity(next);
-                      saveLiveUpdatePrefs({ ...loadLiveUpdatePrefs(), pollActivity: next });
-                    }}
-                  />
-                  Live updates
-                </label>
-              </div>
-            </details>
-          </div>
-          <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto p-2">
-            {listError && !jobs.length ? (
-              <div className="px-3 py-10 text-center">
-                <p className="text-sm font-semibold text-red-600">Can&apos;t load roles</p>
-                <p className="mt-1 text-xs text-slate-500">{listError}</p>
-                <button
-                  type="button"
-                  onClick={() => void loadJobs()}
-                  className="btn-primary mt-3 inline-flex text-xs"
-                >
-                  Retry
-                </button>
-              </div>
-            ) : !jobs.length ? (
-              <div className="px-3 py-10 text-center">
-                <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">No roles yet</p>
-                <p className="mt-1 text-xs text-slate-500">
-                  Automate discovery or manually ingest a posting from Scout.
-                </p>
-                <Link href="/scout" className="btn-primary mt-4 inline-flex text-sm">
-                  Open Scout
-                </Link>
-              </div>
-            ) : !filtered.length ? (
-              <p className="px-2 py-8 text-center text-sm text-slate-500">
-                No roles match. Clear search, turn off Fresh (≤30d), or scout new roles.
-              </p>
-            ) : (
-              filtered.map((j) => {
-                const active = j.id === selectedId;
-                const applyHref =
-                  [j.ats?.apply_url, j.apply_url, j.source_url].find(
-                    (u) => u && !/linkedin\.com|indeed\.com|joinhandshake\.com/i.test(u),
-                  ) ||
-                  j.apply_url ||
-                  j.ats?.apply_url ||
-                  j.source_url ||
-                  null;
-                const confirmDelete = pendingDeleteId === j.id;
-                return (
-                  <div
-                    key={j.id}
-                    onClick={() => selectJob(j.id)}
-                    className={cn(
-                      "w-full cursor-pointer rounded-xl px-3 py-2.5 text-left transition",
-                      active
-                        ? "bg-sky-50 ring-1 ring-sky-200 dark:bg-sky-950/40 dark:ring-sky-500/30"
-                        : "glass-nested ring-1 ring-black/[0.04] hover:bg-white/50 dark:ring-white/10 dark:hover:bg-white/5",
-                    )}
-                  >
-                    <div className="flex gap-2.5">
-                      <CompanyLogo domain={j.company_domain} company={j.company} size={32} />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-start gap-2">
-                          <div className="min-w-0 flex-1">
-                            <p className="truncate text-[10px] font-semibold uppercase tracking-wide text-sky-700 dark:text-sky-400">
-                              {j.company}
-                            </p>
-                            <p className="truncate text-sm font-semibold text-heading">
-                              {j.title}
-                            </p>
-                            <p className="mt-0.5 truncate text-[11px] text-slate-500">
-                              <PostedMeta job={j} />
-                              <span className="text-slate-300"> · </span>
-                              <span title="When OpenRole scouted / ingested this role">
-                                Scouted {formatJobDate(j.created_at)}
-                              </span>
-                            </p>
-                            <div className="mt-1 flex items-center gap-1.5">
-                              <VisaTags visa={j.visa} size="sm" />
-                              <EvalScore job={j} />
-                              <div
-                                data-job-row-actions
-                                className="relative ml-auto flex shrink-0 items-center gap-0.5"
-                                onClick={(e) => e.stopPropagation()}
-                                onKeyDown={(e) => e.stopPropagation()}
-                              >
-                                <Link
-                                  href={`/?job=${j.id}&step=qualify`}
-                                  title="Open in Signal"
-                                  aria-label="Open in Signal"
-                                  onClick={() => saveSession({ jobId: j.id, step: "qualify" })}
-                                  className="rounded-md p-1 text-violet-600 hover:bg-violet-50 dark:text-violet-300 dark:hover:bg-violet-950/40"
-                                >
-                                  <Radio className="h-3.5 w-3.5" />
-                                </Link>
-                                {applyHref ? (
-                                  <a
-                                    href={applyHref}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    title="Open application"
-                                    aria-label="Open application"
-                                    className="rounded-md p-1 text-emerald-600 hover:bg-emerald-50 dark:text-emerald-300 dark:hover:bg-emerald-950/40"
-                                  >
-                                    <ExternalLink className="h-3.5 w-3.5" />
-                                  </a>
-                                ) : null}
-                                <button
-                                  type="button"
-                                  title="Delete role"
-                                  aria-label="Delete role"
-                                  onClick={() =>
-                                    setPendingDeleteId(confirmDelete ? null : j.id)
-                                  }
-                                  className="rounded-md p-1 text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30"
-                                >
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                </button>
-                                {confirmDelete ? (
-                                  <div className="absolute right-0 top-full z-20 mt-1 w-52 rounded-xl border border-slate-200 bg-white p-2.5 shadow-lg dark:border-slate-700 dark:bg-slate-900">
-                                    <p className="text-[11px] font-semibold text-heading">
-                                      Delete this role?
-                                    </p>
-                                    <p className="mt-0.5 text-[10px] text-muted">
-                                      Removes drafts too. Cannot undo.
-                                    </p>
-                                    <div className="mt-2 flex gap-1.5">
-                                      <button
-                                        type="button"
-                                        className="flex-1 rounded-lg border border-slate-200 px-2 py-1 text-[10px] font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-600 dark:text-slate-200 dark:hover:bg-slate-800"
-                                        onClick={() => setPendingDeleteId(null)}
-                                      >
-                                        Cancel
-                                      </button>
-                                      <button
-                                        type="button"
-                                        className="flex-1 rounded-lg bg-red-600 px-2 py-1 text-[10px] font-semibold text-white hover:bg-red-500"
-                                        onClick={async () => {
-                                          setPendingDeleteId(null);
-                                          await api.deleteJob(j.id);
-                                          if (selectedId === j.id) {
-                                            setSelectedId(null);
-                                            setDetail(null);
-                                          }
-                                          await loadJobs();
-                                        }}
-                                      >
-                                        Delete
-                                      </button>
-                                    </div>
-                                  </div>
-                                ) : null}
-                              </div>
-                            </div>
-                          </div>
-                          <div
-                            className="flex shrink-0 items-center gap-1"
-                            onClick={(e) => e.stopPropagation()}
-                            onKeyDown={(e) => e.stopPropagation()}
-                          >
-                            <select
-                              value={jobKanbanColumn(j)}
-                              onChange={(e) =>
-                                updatePipelineStage(j.id, e.target.value as KanbanColumnId)
-                              }
-                              className={cn(
-                                "max-w-[9rem] rounded-lg border px-1.5 py-1 text-[10px] font-bold",
-                                PIPELINE_STAGE_STYLES[jobKanbanColumn(j)] ??
-                                  PIPELINE_STAGE_STYLES.discovered,
-                              )}
-                              aria-label="Pipeline stage"
-                            >
-                              {JOB_PIPELINE_FILTERS.map((s) => (
-                                <option key={s.value} value={s.value}>
-                                  {s.label}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })
-            )}
-          </div>
-        </div>
+          {roles}
         </SplitPanel>
         <SplitHandle />
         <SplitPanel
           id="jobs-artifacts"
-          defaultSize={narrow ? 42 : 49}
-          minSize={narrow ? 25 : 28}
-          maxSize={narrow ? 60 : 58}
-        >          {detail && selectedId === detail.job.id ? (
-            <div className="flex h-full min-h-0 flex-col gap-2">
-              <NextActionBanner
-                className="shrink-0"
-                pipeline={detail.pipeline}
-                jobId={detail.job.id}
-                onStepClick={(step) => {
-                  const view =
-                    step === "apply"
-                      ? "resume"
-                      : step === "apply_assist"
-                        ? "application"
-                        : step === "research" || step === "outreach"
-                          ? "people"
-                          : step === "qualify" || step === "people"
-                            ? step
-                            : artifact;
-                  setArtifact(normalizeArtifactKey(view));
-                }}
-              />
-              <div className="min-h-0 flex-1">
-                <JobArtifactPane
-                  detail={detail}
-                  artifact={artifact}
-                  onArtifactChange={setArtifact}
-                  onRefresh={() => selectedId && loadDetail(selectedId).then(() => loadJobs())}
-                  onLog={onLog}
-                />
-              </div>
-            </div>
-          ) : (
-            <div className="glass flex h-full flex-col items-center justify-center gap-3 rounded-2xl p-8 text-center text-sm text-slate-500">
-              {!jobs.length ? (
-                <>
-                  <p>Jobs is for reviewing and re-running pipeline stages.</p>
-                  <Link href="/scout" className="btn-primary text-sm">
-                    Scout or ingest a role
-                  </Link>
-                </>
-              ) : !selectedId ? (
-                "Select a role to re-run stages and review artifacts."
-              ) : detailLoading ? (
-                <p className="text-slate-500">Loading role details…</p>
-              ) : detailError ? (
-                <>
-                  <p className="max-w-sm text-red-600 dark:text-red-400">{detailError}</p>
-                  <button
-                    type="button"
-                    className="rounded-full bg-sky-600 px-4 py-2 text-xs font-semibold text-white"
-                    onClick={() => selectedId && void loadDetail(selectedId)}
-                  >
-                    Retry
-                  </button>
-                </>
-              ) : (
-                "Select a role to re-run stages and review artifacts."
-              )}
-            </div>
-          )}
+          defaultSize={49}
+          minSize={28}
+          maxSize={58}
+        >
+          {details}
         </SplitPanel>
         <SplitHandle />
         <SplitPanel
           id="jobs-activity"
-          defaultSize={narrow ? 20 : 19}
-          minSize={narrow ? 14 : 14}
-          maxSize={narrow ? 35 : 32}
-        >          <ActivityFeed
-            lines={displayActivity}
-            onClear={() =>
-              api.clearActivity().then(() => {
-                setLocalLogs([]);
-                refreshActivity();
-              })
-            }
-            fillHeight
-            resizeKey="jobs-live-activity-v4"
-          />
+          defaultSize={19}
+          minSize={14}
+          maxSize={32}
+        >
+          {feed}
         </SplitPanel>
       </SplitGroup>
     </div>
-  );
-}
-
-function PostedMeta({ job }: { job: Job }) {
-  const days = job.rank?.age_days;
-  const unknown = job.rank?.date_unknown || job.posted_at == null || days == null;
-  if (unknown) {
-    return (
-      <span title="Employer posted date unknown — kept in the list">
-        Posted unknown
-      </span>
-    );
-  }
-  return (
-    <span title="Days since employer posted date">
-      Posted {days}d
-    </span>
   );
 }

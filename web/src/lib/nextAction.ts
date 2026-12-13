@@ -23,37 +23,37 @@ const ORDER: { key: string; title: string; detail: string; cta: string }[] = [
   {
     key: "qualify",
     title: "Qualify this role",
-    detail: "Confirm fit and that the posting is still live.",
+    detail: "Check the requirements and whether the role is still open.",
     cta: "Open Qualify",
   },
   {
     key: "people",
     title: "Find people",
-    detail: "Pull recruiters and hiring managers you can reach.",
+    detail: "Look for a recruiter or hiring manager at this company.",
     cta: "Open People",
   },
   {
     key: "research",
-    title: "Research & personalize",
-    detail: "Build hooks before you draft outreach.",
+    title: "Research your contacts",
+    detail: "Find talking points before you draft outreach.",
     cta: "Open Research",
   },
   {
     key: "outreach",
     title: "Draft outreach",
-    detail: "Write messages you send yourself — nothing auto-sends.",
+    detail: "Review each message before you send it.",
     cta: "Open Outreach",
   },
   {
     key: "apply",
     title: "Tailor your resume",
-    detail: "Generate a role-specific CV before you apply.",
+    detail: "Choose which experience to highlight for this role.",
     cta: "Open Resume",
   },
   {
     key: "apply_assist",
     title: "Draft the application",
-    detail: "Scrape the form and fill fields. You submit in the browser.",
+    detail: "Draft answers to the application form. You submit it yourself.",
     cta: "Open Apply",
   },
 ];
@@ -82,7 +82,7 @@ export function deriveNextAction(
   }
   return {
     step: "done",
-    title: "Pipeline ready",
+    title: "Ready to apply",
     detail: "Review drafts in Jobs, then submit the application yourself.",
     cta: "Open Jobs",
     href: opts?.jobId ? `/jobs?job=${encodeURIComponent(opts.jobId)}` : "/jobs",

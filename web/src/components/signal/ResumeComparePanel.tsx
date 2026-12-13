@@ -1,8 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ExternalLink, FileText, Loader2, Sparkles } from "lucide-react";
+import { ArrowRight, ChevronDown, ExternalLink, FileText, Sparkles, TriangleAlert } from "lucide-react";
 import { usePipelineRun } from "@/components/signal/PipelineRunProvider";
+import { Select } from "@/components/signal/FilterControls";
+import { resumeScoreTone, shortResumeNames } from "@/components/signal/ResumeScoreBadge";
+import { Badge, Button, EmptyState } from "@/components/signal/ui";
 import { api } from "@/lib/api";
 import {
   pickDefaultResumeLabel,
@@ -14,25 +17,25 @@ import type { ApplyResumePack, Job } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useVisibleInterval } from "@/lib/useVisibleInterval";
 
-function scoreTone(score: number | null | undefined) {
-  if (score == null) return "bg-slate-100 text-slate-600";
-  if (score >= 80) return "bg-emerald-100 text-emerald-800";
-  if (score >= 65) return "bg-amber-100 text-amber-900";
-  return "bg-rose-100 text-rose-800";
+const REWRITE_PHASE = "Resume rewrite";
+
+const LINK_BUTTON = cn(
+  "inline-flex h-7 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-semibold outline-none transition",
+  "border-slate-200/80 bg-white/60 text-slate-700 hover:border-slate-300 hover:bg-white/90 focus-visible:ring-2 focus-visible:ring-sky-500/40",
+  "dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-200 dark:hover:border-white/20 dark:hover:bg-white/[0.08]",
+);
+
+function ScoreBadge({ label, score }: { label: string; score?: number | null }) {
+  return (
+    <Badge tone={resumeScoreTone(score)} className="h-6 px-2.5 text-[11px] tabular-nums">
+      <span className="font-medium opacity-75">{label}</span>
+      {score ?? "–"}
+    </Badge>
+  );
 }
 
-function ScorePill({ label, score }: { label: string; score?: number | null }) {
-  return (
-    <span
-      className={cn(
-        "inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-bold",
-        scoreTone(score),
-      )}
-    >
-      <span className="opacity-70">{label}</span>
-      <span>{score ?? "—"}</span>
-    </span>
-  );
+function truncate(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max).trimEnd()}…` : text;
 }
 
 type Props = {
@@ -50,6 +53,7 @@ export function ResumeComparePanel({ job, onRefresh, onLog }: Props) {
   const pack: ApplyResumePack | null = job.apply_resume ?? null;
   const analyses = useMemo(() => sortedResumeAnalyses(job), [job]);
   const defaultLabel = useMemo(() => pickDefaultResumeLabel(job), [job]);
+  const names = useMemo(() => shortResumeNames(analyses.map((a) => a.label)), [analyses]);
 
   useEffect(() => {
     setSelectedLabel(null);
@@ -67,13 +71,13 @@ export function ResumeComparePanel({ job, onRefresh, onLog }: Props) {
     let cancelled = false;
     void api.pathARewriteStatus(job.id).then((st) => {
       if (cancelled || st.status !== "running") return;
-      onLog("Path A rewrite still running on server…");
+      onLog("Resume rewrite still running on the server…");
       startRun({
         jobId: job.id,
         step: "rewrite",
         company: job.company ?? undefined,
         role: job.title ?? undefined,
-        phase: "Path A rewrite",
+        phase: REWRITE_PHASE,
       });
     });
     return () => {
@@ -90,7 +94,7 @@ export function ResumeComparePanel({ job, onRefresh, onLog }: Props) {
         step: "rewrite",
         company: job.company ?? undefined,
         role: job.title ?? undefined,
-        phase: "Path A rewrite",
+        phase: REWRITE_PHASE,
       });
       return;
     }
@@ -99,7 +103,7 @@ export function ResumeComparePanel({ job, onRefresh, onLog }: Props) {
     const strong = pack?.strongest?.match_score;
     const updated = pack?.updated?.match_score;
     if (pack?.generated_at && pack.generated_at === job.apply_resume?.generated_at) return;
-    onLog(`Rewrite ready: ${strong ?? "?"} → ${updated ?? "?"}`);
+    onLog(`Rewrite ready: ${strong ?? "?"} to ${updated ?? "?"}`);
     onRefresh();
     finishRun(job.id);
   }, [busy, finishRun, job, onLog, onRefresh, startRun]);
@@ -119,10 +123,10 @@ export function ResumeComparePanel({ job, onRefresh, onLog }: Props) {
       step: "rewrite",
       company: job.company ?? undefined,
       role: job.title ?? undefined,
-      phase: "Path A rewrite",
+      phase: REWRITE_PHASE,
     });
     onLog(
-      `Path A rewrite queued for ${liveLabel ?? "strongest"} — runs on server; safe to switch tabs.`,
+      `Rewriting ${liveLabel ?? "your strongest resume"} for this job. It runs on the server, so you can switch tabs.`,
     );
     try {
       await api.prepareApplyResume(job.id, {
@@ -133,10 +137,10 @@ export function ResumeComparePanel({ job, onRefresh, onLog }: Props) {
       const outcome = await waitForPathARewrite(job.id, () => api.pathARewriteStatus(job.id));
       if (outcome.status === "done") {
         const baseScore = selectedEntry?.score ?? outcome.strong ?? "?";
-        onLog(`Rewrite ready: ${baseScore} → ${outcome.updated ?? "?"}`);
+        onLog(`Rewrite ready: ${baseScore} to ${outcome.updated ?? "?"}`);
         onRefresh();
       } else if (outcome.status === "timeout") {
-        onLog("Still rewriting on server — check Live Activity or refresh this job in a few minutes.");
+        onLog("Still rewriting on the server. Check Live activity or refresh this job in a few minutes.");
       } else {
         onLog(outcome.error);
       }
@@ -149,107 +153,108 @@ export function ResumeComparePanel({ job, onRefresh, onLog }: Props) {
   };
 
   const spinning = busy || rewriteRunning;
+  const rewriteButton = (variant: "primary" | "secondary", label: string) => (
+    <Button
+      variant={variant}
+      icon={<Sparkles className="h-3.5 w-3.5" />}
+      loading={spinning}
+      disabled={!analyses.length}
+      title={!analyses.length ? "Analyze resume fit first" : undefined}
+      onClick={() => void run(false)}
+    >
+      {spinning ? "Rewriting…" : label}
+    </Button>
+  );
+
+  const updatedScore = pack?.updated?.match_score;
+  const delta = liveScore != null && updatedScore != null ? updatedScore - liveScore : null;
+  const docVersion = encodeURIComponent(pack?.generated_at || String(pack?.updated?.match_score ?? "") || "1");
 
   return (
-    <div className="space-y-4">
+    <section className="space-y-4" aria-label="Tailored resume">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h3 className="text-sm font-bold text-slate-800 dark:text-white">
-            Strongest vs apply-ready resume
-          </h3>
-          <p className="mt-1 max-w-2xl text-xs text-muted">
-            Uses your evidence against this JD. Runs on the server — safe to switch tabs. Draft only.
+        <div className="min-w-0">
+          <h3 className="text-sm font-semibold text-heading">Tailored resume</h3>
+          <p className="mt-0.5 max-w-2xl text-xs text-muted">
+            Rewrites your strongest resume for this job using only your own experience. It runs on the
+            server, so you can switch tabs.
           </p>
         </div>
-        <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            onClick={() => run(false)}
-            disabled={spinning || !analyses.length}
-            title={!analyses.length ? "Analyze resume fit first" : undefined}
-            className="btn-primary inline-flex items-center gap-2 text-sm disabled:opacity-60"
-          >
-            {spinning ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
-            {!analyses.length ? "Analyze first" : "Rewrite for this job"}
-          </button>
-        </div>
+        {pack ? rewriteButton("secondary", "Rewrite again") : null}
       </div>
 
       {analyses.length > 1 ? (
-        <div className="flex flex-wrap gap-2">
-          {analyses.map((entry) => {
-            const active = entry.label === activeLabel;
-            return (
-              <button
-                key={entry.label}
-                type="button"
-                onClick={() => setSelectedLabel(entry.label)}
-                className={cn(
-                  "inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition",
-                  active
-                    ? "border-indigo-300 bg-indigo-50 text-indigo-800 dark:border-indigo-500/50 dark:bg-indigo-500/20 dark:text-indigo-100"
-                    : "border-slate-200 bg-white text-slate-600 hover:border-indigo-200 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300",
-                )}
-              >
-                <span className="max-w-[10rem] truncate">{entry.label}</span>
-                <span className={cn("rounded-full px-1.5 py-0.5 text-[10px] font-bold", scoreTone(entry.score))}>
-                  {entry.score}
-                </span>
-              </button>
-            );
-          })}
-        </div>
+        <Select
+          label="Base resume"
+          showLabel
+          value={activeLabel ?? ""}
+          onChange={(v) => setSelectedLabel(v)}
+          menuWidth={280}
+          className="max-w-full"
+          options={analyses.map((entry) => ({
+            value: entry.label,
+            label: names.get(entry.label) ?? entry.label,
+            hint: entry.label,
+            status: String(entry.score),
+            statusTone:
+              resumeScoreTone(entry.score) === "success"
+                ? "ok"
+                : resumeScoreTone(entry.score) === "warn"
+                  ? "warn"
+                  : "muted",
+          }))}
+        />
       ) : null}
 
       {!pack ? (
-        <div className="rounded-2xl border border-dashed border-indigo-200 bg-indigo-50/40 p-4 text-sm text-slate-600 dark:border-indigo-500/30 dark:bg-indigo-500/10">
-          Run analysis if scores are empty, then rewrite for this job.
-          {selectedEntry ? (
-            <p className="mt-2 text-xs">
-              Current strongest: <strong>{selectedEntry.label}</strong> ({selectedEntry.score})
-            </p>
-          ) : null}
+        <div className="rounded-xl border border-dashed border-slate-300/80 dark:border-white/15">
+          <EmptyState
+            className="py-8"
+            icon={<FileText className="h-4 w-4" />}
+            title="No tailored resume yet"
+            description={
+              selectedEntry
+                ? `Starts from ${selectedEntry.label}, which scores ${selectedEntry.score} for this job.`
+                : "Analyze your resumes first, then rewrite the strongest one for this job."
+            }
+            action={rewriteButton("primary", "Rewrite for this job")}
+          />
         </div>
       ) : (
         <>
-          <div className="flex flex-wrap gap-2">
-            <ScorePill label="Base" score={liveScore} />
-            <ScorePill label="Path A" score={pack.updated?.match_score} />
-            {pack.file_stem ? (
-              <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-                <FileText className="h-3 w-3" />
-                {pack.file_stem}.pdf
+          <div className="flex flex-wrap items-center gap-2">
+            <ScoreBadge label="Original" score={liveScore} />
+            <ArrowRight aria-label="to" className="h-3.5 w-3.5 text-slate-400" />
+            <ScoreBadge label="Tailored" score={updatedScore} />
+            {delta ? (
+              <span
+                className={cn(
+                  "text-xs font-semibold tabular-nums",
+                  delta > 0 ? "text-emerald-700 dark:text-emerald-300" : "text-rose-700 dark:text-rose-300",
+                )}
+              >
+                {delta > 0 ? `+${delta}` : delta}
               </span>
             ) : null}
           </div>
 
           <div className="grid gap-4 xl:grid-cols-2">
             <CompareColumn
-              title="Selected base resume"
+              title="Original resume"
               subtitle={liveLabel ?? "Base resume"}
               score={liveScore}
               preview={selectedEntry?.report.summary ?? pack.strongest?.text_preview}
-              pdfHref={
-                liveLabel
-                  ? `/api/scout/resumes/${encodeURIComponent(liveLabel)}/file`
-                  : null
-              }
+              pdfHref={liveLabel ? `/api/scout/resumes/${encodeURIComponent(liveLabel)}/file` : null}
             />
             <CompareColumn
-              title="Updated apply resume"
-              subtitle="Profile-revamp / onpage-ml"
-              score={pack.updated?.match_score}
+              title="Tailored resume"
+              subtitle={
+                pack.updated?.download_name || (pack.file_stem ? `${pack.file_stem}.pdf` : "Rewritten for this job")
+              }
+              score={updatedScore}
               preview={pack.updated?.text_preview}
-              htmlHref={
-                pack.updated?.html_path
-                  ? `/api/career-ops/documents/${job.id}/html?v=${encodeURIComponent(pack.generated_at || pack.updated.match_score || "1")}`
-                  : null
-              }
-              pdfHref={
-                pack.updated?.pdf_path
-                  ? `/api/career-ops/documents/${job.id}/pdf?v=${encodeURIComponent(pack.generated_at || pack.updated.match_score || "1")}`
-                  : null
-              }
+              htmlHref={pack.updated?.html_path ? `/api/career-ops/documents/${job.id}/html?v=${docVersion}` : null}
+              pdfHref={pack.updated?.pdf_path ? `/api/career-ops/documents/${job.id}/pdf?v=${docVersion}` : null}
               preferHtml
               keywords={pack.updated?.keywords_applied}
             />
@@ -257,7 +262,7 @@ export function ResumeComparePanel({ job, onRefresh, onLog }: Props) {
 
           <DeltaPanel pack={pack} />
 
-          {pack.evidence_sources?.length || pack.warnings?.length ? (
+          {pack.evidence_sources?.length || pack.warnings?.length || pack.evaluation_rounds?.length ? (
             <EvidenceSourcesPanel
               sources={pack.evidence_sources}
               warnings={pack.warnings}
@@ -266,15 +271,23 @@ export function ResumeComparePanel({ job, onRefresh, onLog }: Props) {
           ) : null}
         </>
       )}
-    </div>
+    </section>
   );
+}
+
+/** Drop the "### SOURCE: /path/to/file" header the extractor prepends. */
+function cleanPreview(text: string | null | undefined): string {
+  return (text ?? "")
+    .split("\n")
+    .filter((line) => !/^#+\s*SOURCE:/i.test(line.trim()))
+    .join("\n")
+    .trim();
 }
 
 function CompareColumn({
   title,
   subtitle,
   score,
-  source,
   preview,
   htmlHref,
   pdfHref,
@@ -284,7 +297,6 @@ function CompareColumn({
   title: string;
   subtitle: string;
   score?: number | null;
-  source?: string | null;
   preview?: string | null;
   htmlHref?: string | null;
   pdfHref?: string | null;
@@ -301,54 +313,47 @@ function CompareColumn({
   );
 
   return (
-    <div className="glass-nested flex min-h-[34rem] flex-col rounded-2xl p-4">
-      <div className="mb-3 flex items-start justify-between gap-2">
-        <div>
+    <div className="glass-nested flex min-h-[34rem] min-w-0 flex-col rounded-2xl p-3">
+      <div className="mb-2 flex items-start justify-between gap-2">
+        <div className="min-w-0">
           <p className="text-sm font-semibold text-heading">{title}</p>
-          <p className="text-xs text-muted">{subtitle}</p>
-          {source ? <p className="mt-1 text-[10px] uppercase tracking-wide text-muted">{source}</p> : null}
+          <p className="truncate text-xs text-muted" title={subtitle}>
+            {subtitle}
+          </p>
         </div>
-        <ScorePill label="Score" score={score} />
+        <ScoreBadge label="Score" score={score} />
       </div>
 
-      <div className="mb-3 flex flex-wrap gap-2">
-        {pdfHref ? (
-          <a
-            href={pdfHref}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center gap-1 rounded-full border border-indigo-200 px-3 py-1.5 text-xs font-semibold text-indigo-700"
-          >
-            Download PDF <ExternalLink className="h-3 w-3" />
-          </a>
-        ) : null}
-        {htmlHref ? (
-          <a
-            href={htmlHref}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center gap-1 rounded-full border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600"
-          >
-            View HTML <ExternalLink className="h-3 w-3" />
-          </a>
-        ) : null}
-      </div>
+      {pdfHref || htmlHref ? (
+        <div className="mb-2 flex flex-wrap gap-1.5">
+          {pdfHref ? (
+            <a href={pdfHref} target="_blank" rel="noreferrer" className={LINK_BUTTON}>
+              Open PDF <ExternalLink aria-hidden className="h-3 w-3 opacity-60" />
+            </a>
+          ) : null}
+          {htmlHref ? (
+            <a href={htmlHref} target="_blank" rel="noreferrer" className={LINK_BUTTON}>
+              Open web version <ExternalLink aria-hidden className="h-3 w-3 opacity-60" />
+            </a>
+          ) : null}
+        </div>
+      ) : null}
 
       {keywords?.length ? (
-        <div className="mb-3 flex flex-wrap gap-1">
-          {keywords.slice(0, 10).map((kw) => (
-            <span
-              key={kw}
-              className="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-medium text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-200"
-            >
-              {kw}
-            </span>
-          ))}
+        <div className="mb-2">
+          <p className="mb-1 text-[11px] text-muted">Keywords worked in</p>
+          <div className="flex flex-wrap gap-1">
+            {keywords.slice(0, 10).map((kw) => (
+              <Badge key={kw} tone="info">
+                {kw}
+              </Badge>
+            ))}
+          </div>
         </div>
       ) : null}
 
       {viewerSrc ? (
-        <div className="relative min-h-[28rem] flex-1 overflow-hidden rounded-xl bg-white ring-1 ring-slate-200 dark:ring-slate-700">
+        <div className="relative min-h-[28rem] flex-1 overflow-hidden rounded-xl bg-white ring-1 ring-slate-200 dark:ring-white/10">
           {isPdf ? (
             <object
               data={`${viewerSrc}#view=FitH`}
@@ -357,9 +362,9 @@ function CompareColumn({
               aria-label={`${title} PDF preview`}
             >
               <p className="p-4 text-xs text-slate-600">
-                PDF preview blocked by the browser.{" "}
-                <a className="font-semibold text-indigo-700 underline" href={viewerSrc} target="_blank" rel="noreferrer">
-                  Open PDF
+                The browser blocked the PDF preview.{" "}
+                <a className="font-semibold text-sky-700 underline" href={viewerSrc} target="_blank" rel="noreferrer">
+                  Open the PDF
                 </a>
               </p>
             </object>
@@ -373,12 +378,42 @@ function CompareColumn({
           )}
         </div>
       ) : (
-        <pre className="mt-auto max-h-72 flex-1 overflow-auto whitespace-pre-wrap rounded-xl bg-white/70 p-3 font-sans text-[11px] leading-relaxed text-slate-700 ring-1 ring-slate-100 dark:bg-slate-950/40 dark:text-slate-300 dark:ring-slate-800">
-          {preview?.trim() || "No preview available yet."}
-        </pre>
+        <div className="mt-auto max-h-72 flex-1 overflow-auto whitespace-pre-wrap rounded-xl bg-slate-500/[0.05] p-3 text-xs leading-relaxed text-body dark:bg-white/[0.03]">
+          {cleanPreview(preview) || <span className="text-muted">No preview yet.</span>}
+        </div>
       )}
     </div>
   );
+}
+
+/** Readable names for evidence sources (no folders or internal prefixes). */
+function sourceName(source: string): string {
+  if (source === "candidate_profile") return "Candidate profile";
+  const [prefix, ...restParts] = source.split(":");
+  const rest = restParts.join(":");
+  if (prefix === "github_readme" && rest) {
+    const repo = rest.replace(/\/+$/, "").split("/").pop();
+    return repo ? `GitHub: ${repo}` : "GitHub README";
+  }
+  if (prefix === "google_doc" && rest) return `Google Doc: ${rest}`;
+  if (prefix === "career_ops" && rest) {
+    if (/cv\.md$/i.test(rest)) return "CV";
+    if (/profile/i.test(rest)) return "Profile";
+  }
+  const base = source.split(/[\\/]/).pop() || source;
+  return base.replace(/^career_ops:/, "");
+}
+
+/** Plain wording for known pipeline warnings. */
+function warningText(warning: string): string {
+  const github = /^GitHub README fetch failed:\s*(\S+)/i.exec(warning);
+  if (github) return `Couldn't read the GitHub README for ${github[1].replace(/\/+$/, "").split("/").pop()}.`;
+  const doc = /^Google Doc `([^`]+)`:\s*Could not export/i.exec(warning);
+  if (doc) return `Couldn't export the Google Doc for ${doc[1]}.`;
+  if (/article-digest\.md missing/i.test(warning)) {
+    return "No proof-points digest found. Add one for richer rewrites.";
+  }
+  return warning.replace(/`/g, "");
 }
 
 function EvidenceSourcesPanel({
@@ -395,35 +430,91 @@ function EvidenceSourcesPanel({
     yoe_penalty_detected?: boolean;
   }>;
 }) {
+  const [showSources, setShowSources] = useState(false);
+  const names = useMemo(() => Array.from(new Set((sources ?? []).map(sourceName))), [sources]);
+  const VISIBLE = 30;
+
   return (
-    <div className="rounded-2xl bg-white/60 p-3 ring-1 ring-slate-200 dark:bg-slate-900/40 dark:ring-slate-700">
-      <p className="text-[11px] font-bold uppercase tracking-wide text-muted">Evidence & evaluation</p>
+    <section className="space-y-3 rounded-xl border border-slate-200/70 p-3 dark:border-white/10" aria-label="Evidence and review">
+      <h4 className="text-xs font-semibold text-heading">Evidence and review</h4>
       {sources?.length ? (
-        <p className="mt-2 text-xs text-body">
-          Loaded {sources.length} sources:{" "}
-          <span className="text-muted">{sources.slice(0, 6).join(" · ")}</span>
-          {sources.length > 6 ? ` · +${sources.length - 6} more` : ""}
-        </p>
+        <div>
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="text-xs text-body">
+              Based on <span className="tabular-nums">{sources.length}</span> sources from your files and profile.
+            </p>
+            <Button
+              variant="ghost"
+              size="sm"
+              aria-expanded={showSources}
+              icon={<ChevronDown className={cn("h-3.5 w-3.5 transition", showSources && "rotate-180")} />}
+              onClick={() => setShowSources((v) => !v)}
+            >
+              {showSources ? "Hide sources" : "Show sources"}
+            </Button>
+          </div>
+          {showSources ? (
+            <div className="mt-1.5 flex flex-wrap gap-1">
+              {names.slice(0, VISIBLE).map((name) => (
+                <Badge key={name} className="max-w-[16rem]" title={name}>
+                  <span className="truncate">{name}</span>
+                </Badge>
+              ))}
+              {names.length > VISIBLE ? (
+                <span className="self-center text-[11px] text-muted">and {names.length - VISIBLE} more</span>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
       ) : null}
       {rounds?.length ? (
-        <p className="mt-2 text-xs text-body">
-          Multi-agent rounds:{" "}
-          {rounds.map((r) => (
-            <span key={r.round} className="mr-2 inline-block rounded bg-slate-100 px-1.5 py-0.5 dark:bg-slate-800">
-              R{r.round}: coach {r.coach_score}
-              {r.critic_score != null ? ` / critic ${r.critic_score}` : ""}
-              {r.yoe_penalty_detected ? " (YOE bias corrected)" : ""}
-            </span>
-          ))}
-        </p>
+        <div>
+          <p className="mb-1 text-[11px] text-muted">Review rounds</p>
+          <ul className="flex flex-wrap gap-1.5">
+            {rounds.map((r, i) => (
+              <li key={r.round ?? i}>
+                <Badge className="tabular-nums">
+                  Round {r.round ?? i + 1}: coach {r.coach_score ?? "–"}
+                  {r.critic_score != null ? `, critic ${r.critic_score}` : ""}
+                  {r.yoe_penalty_detected ? ", experience bias corrected" : ""}
+                </Badge>
+              </li>
+            ))}
+          </ul>
+        </div>
       ) : null}
       {warnings?.length ? (
-        <ul className="mt-2 list-disc space-y-1 pl-4 text-[11px] text-amber-800 dark:text-amber-200">
+        <ul className="space-y-1">
           {warnings.slice(0, 5).map((w) => (
-            <li key={w}>{w}</li>
+            <li key={w} className="flex gap-1.5 text-xs text-amber-800 dark:text-amber-300" title={w}>
+              <TriangleAlert aria-hidden className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span className="min-w-0">{warningText(w)}</span>
+            </li>
           ))}
         </ul>
       ) : null}
+    </section>
+  );
+}
+
+function DeltaBlock({
+  title,
+  count,
+  empty,
+  children,
+}: {
+  title: string;
+  count: number;
+  empty: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="min-w-0 rounded-xl border border-slate-200/70 p-3 dark:border-white/10">
+      <p className="flex items-baseline gap-1.5 text-xs font-semibold text-heading">
+        {title}
+        <span className="font-normal tabular-nums text-muted">{count}</span>
+      </p>
+      {count ? <div className="mt-2">{children}</div> : <p className="mt-2 text-xs text-muted">{empty}</p>}
     </div>
   );
 }
@@ -437,56 +528,42 @@ function DeltaPanel({ pack }: { pack: ApplyResumePack }) {
 
   return (
     <div className="grid gap-3 md:grid-cols-3">
-      <div className="rounded-2xl bg-white/60 p-3 ring-1 ring-indigo-100 dark:bg-slate-900/40 dark:ring-indigo-500/20">
-        <p className="text-[11px] font-bold uppercase tracking-wide text-muted">Applied reformulations</p>
-        {reform.length ? (
-          <ul className="mt-2 space-y-2 text-xs text-body">
-            {reform.slice(0, 8).map((item, idx) => (
-              <li key={`${item.find}-${idx}`}>
-                <span className="font-semibold text-indigo-700 dark:text-indigo-300">
-                  {item.keyword || "keyword"}
-                </span>
-                <div className="text-[11px] text-muted">
-                  “{item.find.slice(0, 80)}
-                  {item.find.length > 80 ? "…" : ""}” → “{item.replace.slice(0, 80)}
-                  {item.replace.length > 80 ? "…" : ""}”
-                </div>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p className="mt-2 text-xs text-muted">No safe keyword swaps needed.</p>
-        )}
-      </div>
-      <div className="rounded-2xl bg-white/60 p-3 ring-1 ring-amber-100 dark:bg-slate-900/40 dark:ring-amber-500/20">
-        <p className="text-[11px] font-bold uppercase tracking-wide text-muted">Cannot add (no evidence)</p>
-        {cannot.length ? (
-          <ul className="mt-2 list-disc space-y-1 pl-4 text-xs text-body">
-            {cannot.slice(0, 10).map((item) => (
-              <li key={item}>{item}</li>
-            ))}
-          </ul>
-        ) : (
-          <p className="mt-2 text-xs text-muted">No blocked keywords.</p>
-        )}
-      </div>
-      <div className="rounded-2xl bg-white/60 p-3 ring-1 ring-emerald-100 dark:bg-slate-900/40 dark:ring-emerald-500/20">
-        <p className="text-[11px] font-bold uppercase tracking-wide text-muted">Already covered</p>
-        {covered.length ? (
-          <div className="mt-2 flex flex-wrap gap-1">
-            {covered.slice(0, 16).map((item) => (
-              <span
-                key={item}
-                className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-200"
-              >
-                {item}
-              </span>
-            ))}
-          </div>
-        ) : (
-          <p className="mt-2 text-xs text-muted">—</p>
-        )}
-      </div>
+      <DeltaBlock title="Rewritten lines" count={reform.length} empty="No keyword swaps were needed.">
+        <ul className="space-y-2.5">
+          {reform.slice(0, 8).map((item, idx) => (
+            <li key={`${item.find}-${idx}`} className="text-xs">
+              {item.keyword ? <Badge tone="info">{item.keyword}</Badge> : null}
+              <p className="mt-1 text-muted" title={item.find}>
+                <span className="font-medium">Before: </span>
+                {truncate(item.find, 80)}
+              </p>
+              <p className="mt-0.5 text-body" title={item.replace}>
+                <span className="font-medium text-heading">After: </span>
+                {truncate(item.replace, 80)}
+              </p>
+            </li>
+          ))}
+        </ul>
+      </DeltaBlock>
+      <DeltaBlock title="Not added, no evidence" count={cannot.length} empty="Nothing was left out.">
+        <ul className="space-y-1">
+          {cannot.slice(0, 10).map((item) => (
+            <li key={item} className="flex gap-1.5 text-xs text-body">
+              <span aria-hidden className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-slate-400" />
+              <span className="min-w-0">{item}</span>
+            </li>
+          ))}
+        </ul>
+      </DeltaBlock>
+      <DeltaBlock title="Already covered" count={covered.length} empty="None listed.">
+        <div className="flex flex-wrap gap-1">
+          {covered.slice(0, 16).map((item) => (
+            <Badge key={item} tone="success">
+              {item}
+            </Badge>
+          ))}
+        </div>
+      </DeltaBlock>
     </div>
   );
 }

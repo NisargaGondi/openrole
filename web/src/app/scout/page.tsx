@@ -1,33 +1,355 @@
 "use client";
 
-import { Suspense, useCallback, useEffect, useState } from "react";
+import { Suspense, useCallback, useEffect, useState, type ReactNode } from "react";
+import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
+import { AlertCircle, CheckCircle2, ClipboardPaste, Radar } from "lucide-react";
 import { ActivityFeed } from "@/components/signal/ActivityFeed";
+import { FilterChip } from "@/components/signal/FilterControls";
 import { PageShell } from "@/components/signal/PageShell";
 import { ScoutHistoryPanel } from "@/components/signal/ScoutHistoryPanel";
 import { ScoutTargetsPanel } from "@/components/signal/ScoutTargetsPanel";
+import { SplitGroup, SplitHandle, SplitPanel } from "@/components/signal/SplitLayout";
+import { Button, Skeleton } from "@/components/signal/ui";
 import { api } from "@/lib/api";
 import { saveSession } from "@/lib/session";
 import type { ActivityLine } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useVisibleInterval } from "@/lib/useVisibleInterval";
-import { SplitGroup, SplitHandle, SplitPanel } from "@/components/signal/SplitLayout";
-import { SectionKicker } from "@/components/signal/ui";
 
 type ScoutMode = "automate" | "manual";
 type ScoutResult = {
   ok: boolean;
   message: string;
+  /** Quieter second line (what was skipped and why). */
+  details?: string;
   saved?: number;
   signalJob?: string;
   errors?: string[];
 };
 
+const INPUT =
+  "glass-input h-9 w-full rounded-lg px-3 text-sm text-heading outline-none placeholder:text-slate-400";
+
+/** Report keys → plain words for the "Skipped …" line (same order as before). */
+const SKIP_LABELS: [key: string, label: string][] = [
+  ["skipped_already_seen", "already seen"],
+  ["skipped_experience_mismatch", "wrong experience level"],
+  ["skipped_stale", "too old"],
+  ["skipped_start", "start date outside your window"],
+  ["skipped_ghost", "likely ghost postings"],
+  ["skipped_expired", "expired"],
+  ["skipped_listing", "listing pages"],
+  ["skipped_no_description", "no description"],
+  ["skipped_role_mismatch", "different role"],
+];
+
+const PROFILE_SOURCE_LABELS: Record<string, string> = {
+  scout_roles: "your role list",
+  resume: "your resume",
+  linkedin: "LinkedIn",
+  github: "GitHub",
+  website: "your website",
+};
+
+function errorText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+function joinWords(items: string[]): string {
+  if (items.length <= 1) return items.join("");
+  return `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
+}
+
 export default function ScoutPage() {
   return (
-    <Suspense fallback={<p className="py-20 text-center text-slate-500">Loading Scout…</p>}>
+    <Suspense fallback={<ScoutFallback />}>
       <ScoutPageInner />
     </Suspense>
+  );
+}
+
+function ScoutFallback() {
+  return (
+    <div className="page-fit gap-2 p-1" aria-busy="true" aria-label="Loading Scout">
+      <Skeleton className="h-14 w-full rounded-2xl" />
+      <Skeleton className="min-h-0 flex-1 rounded-2xl" />
+    </div>
+  );
+}
+
+function Field({
+  label,
+  htmlFor,
+  hint,
+  aside,
+  children,
+}: {
+  label: string;
+  htmlFor?: string;
+  hint?: ReactNode;
+  aside?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <div className="min-w-0 space-y-1.5">
+      <div className="flex min-h-5 items-center justify-between gap-2">
+        <label htmlFor={htmlFor} className="text-xs font-semibold text-heading">
+          {label}
+        </label>
+        {aside}
+      </div>
+      {children}
+      {hint ? <p className="text-[11px] leading-snug text-muted">{hint}</p> : null}
+    </div>
+  );
+}
+
+function FormSection({
+  title,
+  description,
+  children,
+}: {
+  title: string;
+  description?: string;
+  children: ReactNode;
+}) {
+  return (
+    <section className="space-y-3 border-t glass-divider pt-5 first:border-t-0 first:pt-0">
+      <div>
+        <h3 className="text-sm font-semibold text-heading">{title}</h3>
+        {description ? <p className="mt-0.5 text-xs text-muted">{description}</p> : null}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+/** On/off switch. Pair with a <label htmlFor={id}> for its name. */
+function Switch({
+  id,
+  checked,
+  onChange,
+  disabled,
+  describedBy,
+}: {
+  id: string;
+  checked: boolean;
+  onChange: (next: boolean) => void;
+  disabled?: boolean;
+  describedBy?: string;
+}) {
+  return (
+    <button
+      id={id}
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-describedby={describedBy}
+      disabled={disabled}
+      onClick={() => onChange(!checked)}
+      className="inline-flex h-7 w-10 shrink-0 items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40 disabled:cursor-not-allowed"
+    >
+      <span
+        className={cn(
+          "relative h-5 w-9 rounded-full transition-colors",
+          checked ? "bg-sky-600 dark:bg-sky-500" : "bg-slate-300 dark:bg-white/15",
+        )}
+      >
+        <span
+          className={cn(
+            "absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-white shadow-sm transition-transform",
+            checked && "translate-x-4",
+          )}
+        />
+      </span>
+    </button>
+  );
+}
+
+function ToggleRow({
+  id,
+  label,
+  hint,
+  checked,
+  onChange,
+  disabled,
+}: {
+  id: string;
+  label: string;
+  hint?: string;
+  checked: boolean;
+  onChange: (next: boolean) => void;
+  disabled?: boolean;
+}) {
+  return (
+    <div className={cn("flex items-center justify-between gap-4 py-2", disabled && "opacity-50")}>
+      <div className="min-w-0">
+        <label
+          htmlFor={id}
+          className={cn("text-sm font-medium text-heading", disabled ? "cursor-not-allowed" : "cursor-pointer")}
+        >
+          {label}
+        </label>
+        {hint ? (
+          <p id={`${id}-hint`} className="mt-0.5 text-xs text-muted">
+            {hint}
+          </p>
+        ) : null}
+      </div>
+      <Switch
+        id={id}
+        checked={checked}
+        onChange={onChange}
+        disabled={disabled}
+        describedBy={hint ? `${id}-hint` : undefined}
+      />
+    </div>
+  );
+}
+
+function RangeField({
+  id,
+  label,
+  value,
+  min,
+  max,
+  onChange,
+  disabled,
+  valueText,
+  hint,
+  extra,
+}: {
+  id: string;
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  onChange: (value: number) => void;
+  disabled?: boolean;
+  valueText: string;
+  hint?: ReactNode;
+  extra?: ReactNode;
+}) {
+  return (
+    <Field
+      label={label}
+      htmlFor={id}
+      hint={hint}
+      aside={
+        <span className="flex items-center gap-2">
+          {extra}
+          <span className="min-w-[2.5rem] text-right text-xs font-semibold tabular-nums text-heading">
+            {valueText}
+          </span>
+        </span>
+      }
+    >
+      <div className="flex items-center gap-2">
+        <span className="w-6 text-right text-[11px] tabular-nums text-muted" aria-hidden>
+          {min}
+        </span>
+        <input
+          id={id}
+          type="range"
+          min={min}
+          max={max}
+          value={value}
+          disabled={disabled}
+          aria-valuetext={valueText}
+          onChange={(e) => onChange(Number(e.target.value))}
+          className="h-1.5 min-w-0 flex-1 cursor-pointer accent-sky-600 disabled:cursor-not-allowed disabled:opacity-40 dark:accent-sky-400"
+        />
+        <span className="w-6 text-[11px] tabular-nums text-muted" aria-hidden>
+          {max}
+        </span>
+      </div>
+    </Field>
+  );
+}
+
+function ModeTabs({ mode, onChange }: { mode: ScoutMode; onChange: (mode: ScoutMode) => void }) {
+  const tabs: { id: ScoutMode; label: string; icon: ReactNode }[] = [
+    { id: "automate", label: "Find roles", icon: <Radar className="h-3.5 w-3.5" aria-hidden /> },
+    { id: "manual", label: "Add one role", icon: <ClipboardPaste className="h-3.5 w-3.5" aria-hidden /> },
+  ];
+  return (
+    <div role="tablist" aria-label="Scout mode" className="inline-flex rounded-lg bg-slate-500/10 p-0.5 dark:bg-white/[0.06]">
+      {tabs.map((t) => {
+        const active = mode === t.id;
+        return (
+          <button
+            key={t.id}
+            id={`scout-tab-${t.id}`}
+            type="button"
+            role="tab"
+            aria-selected={active}
+            aria-controls={`scout-panel-${t.id}`}
+            onClick={() => onChange(t.id)}
+            className={cn(
+              "inline-flex h-7 items-center gap-1.5 rounded-md px-3 text-xs font-semibold outline-none transition-colors focus-visible:ring-2 focus-visible:ring-sky-500/40",
+              active
+                ? "bg-white text-heading shadow-sm dark:bg-white/[0.12]"
+                : "text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200",
+            )}
+          >
+            {t.icon}
+            {t.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function ResultNotice({ result }: { result: ScoutResult }) {
+  const Icon = result.ok ? CheckCircle2 : AlertCircle;
+  return (
+    <div
+      role="status"
+      className={cn(
+        "flex items-start gap-2 rounded-xl px-3 py-2 text-xs",
+        result.ok
+          ? "bg-emerald-500/10 text-emerald-900 dark:text-emerald-100"
+          : "bg-rose-500/10 text-rose-900 dark:text-rose-100",
+      )}
+    >
+      <Icon
+        className={cn(
+          "mt-px h-3.5 w-3.5 shrink-0",
+          result.ok ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400",
+        )}
+        aria-hidden
+      />
+      <div className="min-w-0 flex-1 space-y-1">
+        <p className="font-medium">{result.message}</p>
+        {result.details ? <p className="text-[11px] opacity-80">{result.details}</p> : null}
+        {result.errors?.length ? (
+          <ul className="list-inside list-disc space-y-0.5 text-[11px] opacity-80">
+            {result.errors.map((message, index) => (
+              <li key={index} className="break-words">
+                {message}
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        {result.saved ? (
+          <div className="flex flex-wrap gap-3 pt-0.5 text-[11px] font-semibold">
+            <Link href="/jobs" className="underline underline-offset-2 hover:no-underline">
+              Review in Jobs
+            </Link>
+            {result.signalJob ? (
+              <Link
+                href={`/?job=${encodeURIComponent(result.signalJob)}`}
+                className="underline underline-offset-2 hover:no-underline"
+              >
+                Open top match in Signal
+              </Link>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+    </div>
   );
 }
 
@@ -38,14 +360,18 @@ function ScoutPageInner() {
     searchParams.get("mode") === "manual" ? "manual" : "automate",
   );
 
-  useEffect(() => {
-    if (searchParams.get("mode") === "manual") setMode("manual");
-  }, [searchParams]);
+  // Follow ?mode=manual when the URL changes (state adjusted during render, not in an effect).
+  const modeParam = searchParams.get("mode");
+  const [seenModeParam, setSeenModeParam] = useState(modeParam);
+  if (modeParam !== seenModeParam) {
+    setSeenModeParam(modeParam);
+    if (modeParam === "manual") setMode("manual");
+  }
 
   const [terms, setTerms] = useState("");
-  const [focusSummary, setFocusSummary] = useState("");
   const [profileSources, setProfileSources] = useState<string[]>([]);
   const [contextLoaded, setContextLoaded] = useState(false);
+  const [contextFailed, setContextFailed] = useState(false);
   const [location, setLocation] = useState("United States");
   const [resultsPerTerm, setResultsPerTerm] = useState(20);
   const [unlimitedIngest, setUnlimitedIngest] = useState(false);
@@ -66,6 +392,8 @@ function ScoutPageInner() {
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<ScoutResult | null>(null);
   const [activity, setActivity] = useState<ActivityLine[]>([]);
+  /** Bumped after a run or import so the side panels reload. */
+  const [panelsKey, setPanelsKey] = useState(0);
 
   const [url, setUrl] = useState("");
   const [jobText, setJobText] = useState("");
@@ -86,11 +414,10 @@ function ScoutPageInner() {
       .scoutContext()
       .then((ctx) => {
         setTerms(ctx.search_terms.join(", "));
-        setFocusSummary(ctx.focus_summary || "");
         setProfileSources(ctx.profile_sources || ["scout_roles"]);
         if (ctx.location_default) setLocation(ctx.location_default);
       })
-      .catch(() => setFocusSummary(""))
+      .catch(() => setContextFailed(true))
       .finally(() => setContextLoaded(true));
     void api
       .scoutCareerOpsPreview()
@@ -105,13 +432,26 @@ function ScoutPageInner() {
   useVisibleInterval(refreshActivity, scoutBusy ? 2000 : 8000);
 
   const sites = [...(includeIndeed ? ["indeed"] : []), ...(includeLinkedin ? ["linkedin"] : [])];
+  const termCount = terms.split(",").map((t) => t.trim()).filter(Boolean).length;
+  const sourceWords = profileSources.map((s) => PROFILE_SOURCE_LABELS[s] ?? s);
+  const portalCount = careerOpsCount != null ? careerOpsCount.toLocaleString() : null;
+  const termsHint = !contextLoaded
+    ? null
+    : contextFailed
+      ? "Couldn’t load your saved roles. Type the roles to search, separated by commas."
+      : [
+          "Separate roles with commas.",
+          termCount
+            ? `${termCount} role${termCount === 1 ? "" : "s"}${sourceWords.length ? ` from ${joinWords(sourceWords)}` : ""}.`
+            : null,
+          "Edits here apply to this run only.",
+        ]
+          .filter(Boolean)
+          .join(" ");
 
   const run = async () => {
     if (!sites.length && !includeCareerOps && !includeAts && !includeHandshake && !includeTavily) {
-      setResult({
-        ok: false,
-        message: "Enable at least one source (career-ops, ATS, Tavily, Handshake, Indeed, or LinkedIn).",
-      });
+      setResult({ ok: false, message: "Turn on at least one source to run Scout." });
       return;
     }
     setRunning(true);
@@ -134,36 +474,33 @@ function ScoutPageInner() {
         dry_run: dryRun,
         sync_sheets: syncSheets && !dryRun,
       });
-      const skips = [
-        report.skipped_already_seen ? `already seen ${String(report.skipped_already_seen)}` : null,
-        report.skipped_experience_mismatch ? `experience ${String(report.skipped_experience_mismatch)}` : null,
-        report.skipped_stale ? `stale ${String(report.skipped_stale)}` : null,
-        report.skipped_start ? `start ${String(report.skipped_start)}` : null,
-        report.skipped_ghost ? `ghost ${String(report.skipped_ghost)}` : null,
-        report.skipped_expired ? `expired ${String(report.skipped_expired)}` : null,
-        report.skipped_listing ? `listing ${String(report.skipped_listing)}` : null,
-        report.skipped_no_description ? `no JD ${String(report.skipped_no_description)}` : null,
-        report.skipped_role_mismatch ? `role ${String(report.skipped_role_mismatch)}` : null,
-      ].filter(Boolean);
+      const skips = SKIP_LABELS.flatMap(([key, label]) => {
+        const n = Number(report[key] ?? 0);
+        return n ? [`${n.toLocaleString()} ${label}`] : [];
+      });
       const ingested = Number(report.ingested_new ?? 0);
       const errors = Array.isArray(report.errors) ? report.errors.map(String) : [];
       const hits = Array.isArray(report.top_hits) ? report.top_hits : [];
       const bestSavedHit = hits.find((hit) => typeof hit.job_id === "string" && hit.job_id);
       const examined = Number(report.discovery_budget_used ?? report.discovered ?? 0);
       const found = Number(report.discovered ?? 0);
+      const roles = `${ingested.toLocaleString()} new role${ingested === 1 ? "" : "s"}`;
       setResult({
         ok: !errors.length || ingested > 0,
-        message: `Inspected ${examined} new postings from ${found} results. ${dryRun ? "Would save" : "Saved"} ${ingested} new role${ingested === 1 ? "" : "s"}.` +
-          (skips.length ? ` Skipped ${skips.join(" · ")}.` : ""),
+        message:
+          `Checked ${examined.toLocaleString()} new postings out of ${found.toLocaleString()} results. ` +
+          (dryRun ? `Preview only: would save ${roles}.` : `Saved ${roles}.`),
+        details: skips.length ? `Skipped ${joinWords(skips)}.` : undefined,
         saved: dryRun ? 0 : ingested,
         signalJob: !dryRun && ingested > 0 ? bestSavedHit?.job_id : undefined,
         errors,
       });
       await refreshActivity();
     } catch (e) {
-      setResult({ ok: false, message: String(e) });
+      setResult({ ok: false, message: errorText(e) });
     } finally {
       setRunning(false);
+      setPanelsKey((k) => k + 1);
     }
   };
 
@@ -177,20 +514,27 @@ function ScoutPageInner() {
         max_hits: null,
         dry_run: dryRun,
       });
+      const skipped = [
+        res.skipped_known ? `${res.skipped_known.toLocaleString()} already in Jobs` : null,
+        res.skipped_no_description ? `${res.skipped_no_description.toLocaleString()} without a description` : null,
+        res.skipped_listing ? `${res.skipped_listing.toLocaleString()} listing pages` : null,
+      ].filter((s): s is string => Boolean(s));
       setResult({
         ok: true,
         saved: dryRun ? 0 : res.ingested_new,
         message: dryRun
-          ? `Dry run · would import ${res.ingested_new} career-ops roles (${res.skipped_known} already known)`
-          : `Imported ${res.ingested_new} career-ops roles · ${res.skipped_known} known · ${res.skipped_no_description ?? 0} no JD · ${res.skipped_listing ?? 0} listing`,
+          ? `Preview only: would import ${res.ingested_new.toLocaleString()} roles from the portal scanner.`
+          : `Imported ${res.ingested_new.toLocaleString()} roles from the portal scanner.`,
+        details: skipped.length ? `Skipped ${joinWords(skipped)}.` : undefined,
       });
       const preview = await api.scoutCareerOpsPreview().catch(() => null);
       if (preview) setCareerOpsCount(preview.count);
       await refreshActivity();
     } catch (e) {
-      setResult({ ok: false, message: String(e) });
+      setResult({ ok: false, message: errorText(e) });
     } finally {
       setImportingCareerOps(false);
+      setPanelsKey((k) => k + 1);
     }
   };
 
@@ -212,340 +556,317 @@ function ScoutPageInner() {
       await refreshActivity();
       router.push(`/jobs?job=${encodeURIComponent(job_id)}&view=role`);
     } catch (err) {
-      setIngestError(err instanceof Error ? err.message : "Ingest failed");
+      setIngestError(err instanceof Error ? err.message : "Couldn’t add this role.");
     } finally {
       setIngesting(false);
     }
   };
 
+  const sources: { key: string; label: string; title: string; on: boolean; set: (v: boolean) => void }[] = [
+    { key: "indeed", label: "Indeed", title: "Search Indeed", on: includeIndeed, set: setIncludeIndeed },
+    { key: "linkedin", label: "LinkedIn", title: "Search LinkedIn", on: includeLinkedin, set: setIncludeLinkedin },
+    {
+      key: "handshake",
+      label: "Handshake",
+      title: "Search Handshake listings",
+      on: includeHandshake,
+      set: setIncludeHandshake,
+    },
+    {
+      key: "tavily",
+      label: "Web search",
+      title: "Search the web for postings (Tavily)",
+      on: includeTavily,
+      set: setIncludeTavily,
+    },
+    {
+      key: "ats",
+      label: "Company job boards",
+      title: "Check the job boards of your target companies",
+      on: includeAts,
+      set: setIncludeAts,
+    },
+  ];
+
   return (
     <PageShell
       title="Scout"
-      subtitle="Find roles or paste a posting."
+      subtitle="Find new roles, or add one posting yourself."
       main={
         <div className="glass flex h-full min-h-0 flex-1 flex-col overflow-hidden rounded-2xl">
-          <div className="shrink-0 border-b glass-divider p-4">
-            <div className="inline-flex rounded-full bg-slate-100/80 p-1 dark:bg-slate-800/80">
-              <button
-                type="button"
-                onClick={() => setMode("automate")}
-                className={cn(
-                  "rounded-full px-4 py-1.5 text-xs font-bold transition",
-                  mode === "automate"
-                    ? "bg-white text-indigo-700 shadow-sm dark:bg-slate-700 dark:text-indigo-200"
-                    : "text-slate-500 hover:text-slate-700 dark:hover:text-slate-300",
-                )}
-              >
-                Automate scout
-              </button>
-              <button
-                type="button"
-                onClick={() => setMode("manual")}
-                className={cn(
-                  "rounded-full px-4 py-1.5 text-xs font-bold transition",
-                  mode === "manual"
-                    ? "bg-white text-indigo-700 shadow-sm dark:bg-slate-700 dark:text-indigo-200"
-                    : "text-slate-500 hover:text-slate-700 dark:hover:text-slate-300",
-                )}
-              >
-                Manual ingest
-              </button>
-            </div>
-            <p className="mt-2 text-[11px] text-slate-500">
+          <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-b glass-divider px-4 py-3">
+            <ModeTabs mode={mode} onChange={setMode} />
+            <p className="min-w-0 text-xs text-muted">
               {mode === "automate"
-                ? "Search from config/scout_roles.yml. Quality gates drop listing pages and empty JDs."
-                : "Paste a URL or JD to ingest one role."}
+                ? "Searches job sites and company boards for roles that fit you."
+                : "Add a single role from its link or description."}
             </p>
           </div>
 
-          <div className="min-h-0 flex-1 overflow-y-auto p-5">
-            {mode === "automate" ? (
-              <div className="space-y-5">
-                <div className="space-y-3">
-                  <label className="block text-sm font-semibold">Search terms</label>
-                  {!contextLoaded ? (
-                    <p className="text-xs text-muted">Loading role set from config/scout_roles.yml…</p>
-                  ) : null}
-                  {focusSummary && contextLoaded ? <p className="text-xs text-muted">{focusSummary}</p> : null}
-                  {profileSources.length > 0 && contextLoaded ? (
-                    <p className="text-xs text-muted">Signal from: {profileSources.join(", ")}</p>
-                  ) : null}
-                  <input
-                    value={terms}
-                    onChange={(e) => setTerms(e.target.value)}
-                    className="glass-input w-full rounded-xl px-3 py-2"
-                    placeholder="machine learning engineer, AI security engineer, …"
-                  />
-                  <p className="text-[11px] text-slate-500">
-                    Edit <code className="text-[10px]">config/scout_roles.yml</code> for the default role set
-                    (search terms + title allow/deny). Comma-separate terms here for this run.
-                  </p>
-
-                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                    <div>
-                      <label className="block text-sm font-semibold">Location</label>
-                      <input
-                        value={location}
-                        onChange={(e) => setLocation(e.target.value)}
-                        className="glass-input w-full rounded-xl px-3 py-2"
-                      />
-                    </div>
-                    <div>
-                      <label className="flex items-center justify-between gap-2 text-sm font-semibold">
-                        <span>
-                          Target new roles{" "}
-                          {unlimitedIngest ? "(no limit)" : `(${resultsPerTerm})`}
-                        </span>
-                        <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-indigo-700 dark:text-indigo-300">
+          {mode === "automate" ? (
+            <>
+              <div
+                id="scout-panel-automate"
+                role="tabpanel"
+                aria-labelledby="scout-tab-automate"
+                className="min-h-0 flex-1 overflow-y-auto px-5 py-5"
+              >
+                <div className="mx-auto max-w-3xl space-y-5">
+                  <FormSection title="What to look for">
+                    <Field
+                      label="Roles"
+                      htmlFor="scout-terms"
+                      hint={termsHint}
+                    >
+                      {contextLoaded ? (
+                        <textarea
+                          id="scout-terms"
+                          value={terms}
+                          rows={3}
+                          onChange={(e) => setTerms(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") e.preventDefault();
+                          }}
+                          className="glass-input block w-full resize-y rounded-lg px-3 py-2 text-sm leading-relaxed text-heading outline-none placeholder:text-slate-400"
+                          placeholder="Machine learning engineer, AI security engineer"
+                        />
+                      ) : (
+                        <Skeleton className="h-[4.75rem] w-full rounded-lg" />
+                      )}
+                    </Field>
+                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-[minmax(0,1fr)_11rem]">
+                      <Field label="Location" htmlFor="scout-location">
+                        <input
+                          id="scout-location"
+                          value={location}
+                          onChange={(e) => setLocation(e.target.value)}
+                          className={INPUT}
+                          placeholder="United States"
+                        />
+                      </Field>
+                      <Field label="Posted within" htmlFor="scout-max-age">
+                        <div className="flex items-center gap-2">
                           <input
-                            type="checkbox"
-                            checked={unlimitedIngest}
-                            onChange={(e) => setUnlimitedIngest(e.target.checked)}
+                            id="scout-max-age"
+                            type="number"
+                            min={0}
+                            max={365}
+                            value={maxAgeDays}
+                            onChange={(e) => setMaxAgeDays(Number(e.target.value) || 0)}
+                            className="glass-input h-9 w-20 rounded-lg px-3 text-sm tabular-nums text-heading outline-none"
                           />
-                          No limit
-                        </span>
-                      </label>
-                      <input
-                        type="range"
+                          <span className="text-xs text-muted">days</span>
+                        </div>
+                      </Field>
+                    </div>
+                    <p className="text-[11px] leading-snug text-muted">
+                      Use 0 days for any age. Roles without a date are kept. Internships and roles that start
+                      outside your window are always skipped.
+                    </p>
+                  </FormSection>
+
+                  <FormSection title="How many">
+                    <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
+                      <RangeField
+                        id="scout-target"
+                        label="New roles to save"
                         min={5}
                         max={50}
                         value={resultsPerTerm}
                         disabled={unlimitedIngest}
-                        onChange={(e) => setResultsPerTerm(Number(e.target.value))}
-                        className="mt-1 w-full disabled:opacity-40"
+                        onChange={setResultsPerTerm}
+                        valueText={unlimitedIngest ? "No limit" : String(resultsPerTerm)}
+                        hint={
+                          unlimitedIngest
+                            ? "Saves every new match it finds. Roles already in Jobs are skipped."
+                            : `Scout checks up to ${Math.max(30, Math.min(400, resultsPerTerm * 6))} new postings to find them.`
+                        }
+                        extra={
+                          <span className="flex items-center">
+                            <label htmlFor="scout-unlimited" className="cursor-pointer text-[11px] text-muted">
+                              No limit
+                            </label>
+                            <Switch id="scout-unlimited" checked={unlimitedIngest} onChange={setUnlimitedIngest} />
+                          </span>
+                        }
                       />
-                      <p className="mt-1 text-[11px] text-slate-500">
-                        {unlimitedIngest
-                          ? "Keeps adding every new non-duplicate hit (soft-capped for API safety). URLs already in Jobs are skipped."
-                          : `Scout can inspect up to ${Math.max(30, Math.min(400, resultsPerTerm * 6))} new postings to find matches.`}
-                      </p>
-                    </div>
-                    <div>
-                      <label className="block text-sm font-semibold">Min match score ({minScore})</label>
-                      <input
-                        type="range"
+                      <RangeField
+                        id="scout-min-score"
+                        label="Minimum match"
                         min={0}
                         max={100}
                         value={minScore}
-                        onChange={(e) => setMinScore(Number(e.target.value))}
-                        className="w-full"
+                        onChange={setMinScore}
+                        valueText={String(minScore)}
+                        hint="Roles that score lower for you are skipped."
                       />
                     </div>
-                  </div>
-                </div>
+                  </FormSection>
 
-                <div className="space-y-3">
-                  <SectionKicker>Sources</SectionKicker>
-                  <div className="flex flex-wrap gap-3 text-sm">
-                    <label className="flex items-center gap-2">
-                      <input
-                        type="checkbox"
-                        checked={includeIndeed}
-                        onChange={(e) => setIncludeIndeed(e.target.checked)}
-                      />{" "}
-                      Indeed
-                    </label>
-                    <label className="flex items-center gap-2">
-                      <input
-                        type="checkbox"
-                        checked={includeLinkedin}
-                        onChange={(e) => setIncludeLinkedin(e.target.checked)}
-                      />{" "}
-                      LinkedIn
-                    </label>
-                    <label className="flex items-center gap-2">
-                      <input
-                        type="checkbox"
-                        checked={includeHandshake}
-                        onChange={(e) => setIncludeHandshake(e.target.checked)}
-                      />{" "}
-                      Handshake
-                    </label>
-                    <label className="flex items-center gap-2">
-                      <input
-                        type="checkbox"
-                        checked={includeTavily}
-                        onChange={(e) => setIncludeTavily(e.target.checked)}
-                      />{" "}
-                      Tavily web
-                    </label>
-                    <label className="flex items-center gap-2">
-                      <input
-                        type="checkbox"
-                        checked={includeAts}
-                        onChange={(e) => setIncludeAts(e.target.checked)}
-                      />{" "}
-                      ATS boards
-                    </label>
-                    <label className="flex items-center gap-2">
-                      <input
-                        type="checkbox"
-                        checked={includeCareerOps}
-                        onChange={(e) => setIncludeCareerOps(e.target.checked)}
-                      />{" "}
-                      career-ops portals
-                      {careerOpsCount != null ? (
-                        <span className="font-normal text-slate-500">({careerOpsCount} pending)</span>
-                      ) : null}
-                    </label>
-                  </div>
-                  <p className="text-xs text-slate-500">
-                    Off by default. First refresh career-ops with{" "}
-                    <code className="text-[10px]">cd career-ops && npm run scan</code> (align{" "}
-                    <code className="text-[10px]">portals.yml</code> title_filter with your role set), then
-                    enable merge here or use Import all career-ops. Import fetches job descriptions and
-                    drops listing pages / empty JDs.
-                  </p>
-                </div>
+                  <FormSection
+                    title="Sources"
+                    description="Where Scout looks. Company job boards are the companies listed on the right."
+                  >
+                    <div className="flex flex-wrap gap-1.5" role="group" aria-label="Sources">
+                      {sources.map((s) => (
+                        <FilterChip key={s.key} active={s.on} title={s.title} onClick={() => s.set(!s.on)}>
+                          {s.label}
+                        </FilterChip>
+                      ))}
+                      <FilterChip
+                        active={includeCareerOps}
+                        title="Include roles waiting in your portal scanner"
+                        onClick={() => setIncludeCareerOps(!includeCareerOps)}
+                      >
+                        Portal scanner
+                        {portalCount != null ? (
+                          <span className="tabular-nums opacity-70">{portalCount}</span>
+                        ) : null}
+                      </FilterChip>
+                    </div>
+                    <p className="text-[11px] leading-snug text-muted">
+                      Portal scanner roles are off by default. Turn them on for this run, or import them all
+                      at once below.
+                    </p>
+                  </FormSection>
 
-                <div className="space-y-3">
-                  <SectionKicker>Filters</SectionKicker>
-                  <div className="flex flex-wrap items-center gap-4 text-sm">
-                    <label className="flex items-center gap-2">
-                      <input
-                        type="checkbox"
+                  <FormSection title="Options">
+                    <div className="-my-2 divide-y divide-slate-500/10 dark:divide-white/[0.06]">
+                      <ToggleRow
+                        id="scout-opt"
+                        label="Only roles that mention OPT"
+                        hint="Skip postings that don’t mention OPT."
                         checked={requireOpt}
-                        onChange={(e) => setRequireOpt(e.target.checked)}
-                      />{" "}
-                      Require OPT mention
-                    </label>
-                    <label className="flex items-center gap-2">
-                      Max age
-                      <input
-                        type="number"
-                        min={0}
-                        max={365}
-                        value={maxAgeDays}
-                        onChange={(e) => setMaxAgeDays(Number(e.target.value) || 0)}
-                        className="glass-input w-16 rounded-xl px-2 py-1 text-xs font-semibold"
+                        onChange={setRequireOpt}
                       />
-                      days
-                    </label>
-                    <label className="flex items-center gap-2">
-                      <input
-                        type="checkbox"
+                      <ToggleRow
+                        id="scout-resume"
+                        label="Tailor my resume for strong matches"
+                        hint="Prepares a resume for each role above your minimum match. Takes longer."
                         checked={runResumeAnalysis}
-                        onChange={(e) => setRunResumeAnalysis(e.target.checked)}
-                      />{" "}
-                      Resume analysis
-                    </label>
-                    <label className="flex items-center gap-2">
-                      <input type="checkbox" checked={dryRun} onChange={(e) => setDryRun(e.target.checked)} />{" "}
-                      Dry run
-                    </label>
-                  </div>
-                  <p className="text-xs text-slate-500">
-                    Unknown posted dates stay in. 0 disables the age gate. Join window is Dec 2026–Jun 2027.
-                    Intern-only and class-of-2025-only roles are dropped before LLM.
-                  </p>
-                </div>
-
-                <div className="space-y-3">
-                  <SectionKicker>Run</SectionKicker>
-                  <label className="flex items-center gap-2 text-sm">
-                    <input
-                      type="checkbox"
-                      checked={syncSheets && !dryRun}
-                      disabled={dryRun || running}
-                      onChange={(e) => setSyncSheets(e.target.checked)}
-                    />
-                    Sync saved roles to Google Sheets
-                  </label>
-                  <div className="flex flex-col gap-2 sm:flex-row">
-                    <button
-                      type="button"
-                      onClick={run}
-                      disabled={running || importingCareerOps}
-                      className="btn-primary flex-1 disabled:opacity-60"
-                    >
-                      {running ? "Scouting… (watch Live Activity →)" : "Run Scout"}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={importCareerOps}
-                      disabled={running || importingCareerOps || careerOpsCount === 0}
-                      className="rounded-full border border-indigo-200 bg-white px-4 py-2.5 text-sm font-bold text-indigo-700 transition hover:bg-indigo-50 disabled:opacity-60 dark:border-indigo-500/30 dark:bg-slate-900 dark:text-indigo-300 dark:hover:bg-indigo-950/40"
-                      title="Push every career-ops pending/scan URL into OpenRole Jobs"
-                    >
-                      {importingCareerOps
-                        ? "Importing career-ops…"
-                        : `Import all career-ops${careerOpsCount != null ? ` (${careerOpsCount})` : ""}`}
-                    </button>
-                  </div>
-                  {result ? (
-                    <div
-                      className={cn(
-                        "glass rounded-xl px-3 py-2 text-sm",
-                        result.ok
-                          ? "text-emerald-800 dark:text-emerald-200"
-                          : "text-rose-800 dark:text-rose-200",
-                      )}
-                    >
-                      {result.message}
-                      {result.errors?.length ? (
-                        <ul className="mt-1 list-inside list-disc text-xs">
-                          {result.errors.map((message, index) => <li key={index}>{message}</li>)}
-                        </ul>
-                      ) : null}
-                      {result.saved ? (
-                        <div className="mt-1 flex flex-wrap gap-3 font-semibold underline-offset-2">
-                          <a href="/jobs" className="underline">Review in Jobs</a>
-                          {result.signalJob ? (
-                            <a href={`/?job=${encodeURIComponent(result.signalJob)}`} className="underline">Open top match in Signal</a>
-                          ) : null}
-                        </div>
-                      ) : null}
+                        onChange={setRunResumeAnalysis}
+                      />
+                      <ToggleRow
+                        id="scout-dry-run"
+                        label="Preview only"
+                        hint="Shows what Scout would add without saving anything."
+                        checked={dryRun}
+                        onChange={setDryRun}
+                      />
+                      <ToggleRow
+                        id="scout-sheets"
+                        label="Add saved roles to Google Sheets"
+                        hint={dryRun ? "Not available while previewing." : undefined}
+                        checked={syncSheets && !dryRun}
+                        disabled={dryRun || running}
+                        onChange={setSyncSheets}
+                      />
                     </div>
-                  ) : null}
+                  </FormSection>
                 </div>
               </div>
-            ) : (
+
+              <div className="shrink-0 space-y-2 border-t glass-divider px-4 py-3">
+                {result ? (
+                  <div className="max-h-44 overflow-y-auto">
+                    <ResultNotice result={result} />
+                  </div>
+                ) : null}
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <p className="mr-auto min-w-0 text-[11px] text-muted">
+                    {running || importingCareerOps
+                      ? "Progress shows in Live Activity."
+                      : dryRun
+                        ? "Preview only: nothing will be saved."
+                        : null}
+                  </p>
+                  {careerOpsCount != null ? (
+                    <Button
+                      variant="secondary"
+                      size="lg"
+                      onClick={importCareerOps}
+                      loading={importingCareerOps}
+                      disabled={running || careerOpsCount === 0}
+                      title="Add every role waiting in your portal scanner to Jobs"
+                    >
+                      {importingCareerOps ? "Importing…" : `Import portal roles (${portalCount})`}
+                    </Button>
+                  ) : null}
+                  <Button
+                    variant="primary"
+                    size="lg"
+                    onClick={run}
+                    loading={running}
+                    disabled={importingCareerOps}
+                    icon={<Radar className="h-3.5 w-3.5" aria-hidden />}
+                  >
+                    {running ? "Scouting…" : "Run Scout"}
+                  </Button>
+                </div>
+              </div>
+            </>
+          ) : (
+            <div
+              id="scout-panel-manual"
+              role="tabpanel"
+              aria-labelledby="scout-tab-manual"
+              className="min-h-0 flex-1 overflow-y-auto px-5 py-5"
+            >
               <div className="mx-auto max-w-xl space-y-4">
                 <div>
-                  <h3 className="text-sm font-bold text-slate-800 dark:text-white">Ingest one role</h3>
-                  <p className="mt-1 text-xs text-slate-500">
-                    Greenhouse, Lever, Ashby, Handshake, Indeed, LinkedIn, or paste the JD text when the
-                    scrape is thin.
+                  <h3 className="text-sm font-semibold text-heading">Add one role</h3>
+                  <p className="mt-0.5 text-xs text-muted">
+                    Works with Greenhouse, Lever, Ashby, Handshake, Indeed and LinkedIn links. If the page
+                    doesn’t load fully, paste the description too.
                   </p>
                 </div>
-                <input
-                  placeholder="Job URL (Greenhouse, Lever, Handshake, Indeed…)"
-                  value={url}
-                  onChange={(e) => setUrl(e.target.value)}
-                  className="glass-input w-full rounded-xl px-3 py-2 text-sm"
-                />
-                <div>
-                  <label
-                    htmlFor="scout-job-text"
-                    className="mb-1 block text-xs font-semibold uppercase tracking-wide text-muted"
-                  >
-                    Paste description <span className="font-normal normal-case">(optional)</span>
-                  </label>
+                <Field label="Job link" htmlFor="scout-job-url">
+                  <input
+                    id="scout-job-url"
+                    type="url"
+                    inputMode="url"
+                    placeholder="https://"
+                    value={url}
+                    onChange={(e) => setUrl(e.target.value)}
+                    className={INPUT}
+                  />
+                </Field>
+                <Field
+                  label="Job description"
+                  htmlFor="scout-job-text"
+                  aside={<span className="text-[11px] text-muted">Optional</span>}
+                >
                   <textarea
                     id="scout-job-text"
-                    placeholder="Full job description (when URL scrape is thin)"
+                    placeholder="Paste the full description"
                     value={jobText}
                     onChange={(e) => setJobText(e.target.value)}
                     rows={10}
-                    className="glass-input w-full resize-y rounded-xl px-3 py-2 text-sm leading-relaxed"
+                    className="glass-input block w-full resize-y rounded-lg px-3 py-2 text-sm leading-relaxed text-heading outline-none placeholder:text-slate-400"
                   />
-                </div>
+                </Field>
                 {ingestError ? (
-                  <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700 dark:bg-red-950/40 dark:text-red-300">
-                    {ingestError}
-                  </p>
+                  <div
+                    role="alert"
+                    className="flex items-start gap-2 rounded-xl bg-rose-500/10 px-3 py-2 text-xs text-rose-900 dark:text-rose-100"
+                  >
+                    <AlertCircle className="mt-px h-3.5 w-3.5 shrink-0 text-rose-600 dark:text-rose-400" aria-hidden />
+                    <span className="min-w-0 break-words">{ingestError}</span>
+                  </div>
                 ) : null}
-                <button
-                  type="button"
+                <Button
+                  variant="primary"
+                  size="lg"
+                  className="w-full"
                   onClick={ingest}
-                  disabled={!canIngest || ingesting}
-                  className="btn-primary w-full disabled:cursor-not-allowed disabled:opacity-50"
+                  loading={ingesting}
+                  disabled={!canIngest}
                 >
-                  {ingesting ? "Ingesting…" : "Ingest & open in Jobs"}
-                </button>
+                  {ingesting ? "Adding…" : "Add and open in Jobs"}
+                </Button>
               </div>
-            )}
-          </div>
+            </div>
+          )}
         </div>
       }
       sidebar={
@@ -554,18 +875,18 @@ function ScoutPageInner() {
             <ActivityFeed
               lines={activity}
               busy={running || ingesting}
-              busyLabel={ingesting ? "Ingesting…" : "Scout running…"}
+              busyLabel={ingesting ? "Adding the role…" : "Scout is running…"}
               fillHeight
               resizeKey="scout-live-activity"
             />
           </SplitPanel>
           <SplitHandle />
           <SplitPanel id="scout-targets" defaultSize={38} minSize={22}>
-            <ScoutTargetsPanel />
+            <ScoutTargetsPanel refreshKey={panelsKey} />
           </SplitPanel>
           <SplitHandle />
           <SplitPanel id="scout-history" defaultSize={28} minSize={16}>
-            <ScoutHistoryPanel />
+            <ScoutHistoryPanel refreshKey={panelsKey} />
           </SplitPanel>
         </SplitGroup>
       }

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException
+import json
+
+from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel
 
 from openrole.agents.job_ingestion import JobIngestionError, ingest_job
@@ -55,7 +57,7 @@ class StaleHygieneBody(BaseModel):
 
 @router.get("/jobs")
 def list_jobs(limit: int = 500):
-    """List jobs for Jobs/Signal — slim payloads (full blobs on GET /jobs/{id})."""
+    """Slim job cards for the Jobs, Signal and Analytics lists (full job: GET /jobs/{id})."""
     with session_scope() as session:
         jobs = list_jobs_for_tracker(session, status="all", limit=limit)
         counts = batch_pipeline_counts_for_jobs(session, jobs)
@@ -63,24 +65,22 @@ def list_jobs(limit: int = 500):
         for j in jobs:
             payload = job_to_list_dict(j)
             c = counts.get(j.id) or {}
-            contact_count = int(c.get("contact_count") or 0)
-            draft_count = int(c.get("draft_count") or 0)
-            researched_count = int(c.get("researched_count") or 0)
-            payload["pipeline"] = pipeline_state_for_job(
-                j,
-                draft_count=draft_count,
-                contact_count=contact_count,
-                researched_count=researched_count,
-            )
-            payload["contact_count"] = contact_count
-            payload["draft_count"] = draft_count
             sent_email_count = int(c.get("sent_email_count") or 0)
             tracker = dict((j.raw_payload or {}).get("tracker") or {})
-            payload["sent_email_count"] = sent_email_count
-            payload["outreach_sent"] = bool(tracker.get("outreach_sent")) or sent_email_count > 0
             payload["kanban_column"] = resolve_kanban_column(j, sent_email_count=sent_email_count)
+            # Zero counts and False flags are left out, like the card's other empty fields.
+            for key in ("contact_count", "draft_count"):
+                if int(c.get(key) or 0):
+                    payload[key] = int(c[key])
+            if sent_email_count:
+                payload["sent_email_count"] = sent_email_count
+            if tracker.get("outreach_sent") or sent_email_count:
+                payload["outreach_sent"] = True
             out.append(payload)
-        return {"jobs": out}
+    # Encoded here: FastAPI's generic encoder walked every value of every card
+    # (~0.45 s of a 1.1 s request at 1,700 roles). The cards are plain JSON types.
+    body = json.dumps({"jobs": out}, ensure_ascii=False, separators=(",", ":"), default=str)
+    return Response(content=body, media_type="application/json")
 
 
 @router.get("/jobs/{job_id}")

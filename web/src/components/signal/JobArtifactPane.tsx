@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   CheckCircle2,
+  BriefcaseBusiness, ClipboardCheck, Users, FileText, ListChecks, MessagesSquare, CalendarDays,
   Copy,
   ExternalLink,
   Link2,
@@ -13,6 +14,9 @@ import {
   Trash2,
   User,
 } from "lucide-react";
+import { Select } from "@/components/signal/FilterControls";
+import { Badge, Button, IconButton } from "@/components/signal/ui";
+import { VisaTags } from "@/components/signal/VisaTags";
 import { ApplyAssistPanel } from "@/components/signal/ApplyAssistPanel";
 import { CompanyLogo } from "@/components/signal/CompanyLogo";
 import { FollowupPanel } from "@/components/signal/FollowupPanel";
@@ -37,6 +41,15 @@ import { formatJobDate } from "@/lib/formatDate";
 import type { Contact, JobDetail, OutreachDraft } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
+/** Link styled like <Button variant="secondary" size="sm"> (Button renders a <button>). */
+const LINK_BUTTON_SM =
+  "inline-flex h-7 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg border border-slate-200/80 bg-white/60 px-2.5 text-[11px] font-semibold text-slate-700 outline-none transition hover:border-slate-300 hover:bg-white/90 hover:text-slate-900 dark:hover:text-white focus-visible:ring-2 focus-visible:ring-sky-500/40 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-200 dark:hover:border-white/20 dark:hover:bg-white/[0.08]";
+
+const reportIcons = {
+  role: BriefcaseBusiness, qualify: ClipboardCheck, people: Users, resume: FileText,
+  application: ListChecks, interview: MessagesSquare, followups: CalendarDays,
+};
+
 type Props = {
   detail: JobDetail;
   artifact: JobArtifactKey;
@@ -59,46 +72,49 @@ export function JobArtifactPane({
     <div className="glass flex h-full min-h-0 flex-col overflow-hidden rounded-2xl">
       <div className="shrink-0 border-b glass-divider px-4 py-3">
         <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="min-w-0">
-            <p className="text-[10px] font-bold uppercase tracking-wide text-indigo-600">
-              {job.company ?? "Company"}
-            </p>
-            <h2 className="truncate text-base font-bold text-slate-900 dark:text-white">{job.title}</h2>
-            <p className="mt-0.5 text-[10px] text-slate-500">
-              Scouted {formatJobDate(job.created_at)}
-              <span className="mx-1 text-slate-300">·</span>
-              Posted {formatJobDate(job.posted_at)}
-            </p>
+          <div className="flex min-w-0 flex-[1_1_15rem] items-start gap-3">
+            <CompanyLogo domain={job.company_domain} company={job.company} size={36} className="mt-0.5" />
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-xs font-medium text-muted" title={job.company ?? undefined}>
+                {job.company ?? "Company"}
+              </p>
+              <h2 title={job.title} className="text-base font-semibold leading-snug text-heading [overflow-wrap:anywhere]">
+                {job.title}
+              </h2>
+              {job.locations?.length ? (
+                <p className="mt-1 text-xs leading-relaxed text-body [overflow-wrap:anywhere]">{job.locations.join(" · ")}</p>
+              ) : null}
+              <p className="mt-1 text-xs leading-relaxed text-muted">
+                {job.posted_at ? `Posted ${formatJobDate(job.posted_at)}` : "Post date unknown"}
+                {" · "}Scouted {formatJobDate(job.created_at)}
+              </p>
+              <VisaTags visa={job.visa} size="sm" className="mt-1.5" />
+            </div>
           </div>
-          <div className="flex flex-wrap items-end gap-2">
-            <label className="flex min-w-[12rem] flex-col gap-1">
-              <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
-                Artifact
-              </span>
-              <select
-                value={normalizeArtifactKey(artifact)}
-                onChange={(e) => onArtifactChange(normalizeArtifactKey(e.target.value))}
-                className="rounded-xl border border-indigo-100 bg-white px-3 py-2 text-sm font-semibold text-slate-800 dark:border-indigo-500/30 dark:bg-slate-900 dark:text-white"
-              >
-                {JOB_ARTIFACTS.map((a) => {
-                  const ready = artifactAvailable(a.key, job, detail);
-                  return (
-                    <option key={a.key} value={a.key}>
-                      {a.label}
-                      {ready ? " ✓" : ""}
-                    </option>
-                  );
-                })}
-              </select>
-            </label>
+          <div className="flex shrink-0 flex-wrap items-end gap-2">
+            <Select
+              label="Role report"
+              value={normalizeArtifactKey(artifact)}
+              onChange={(key) => onArtifactChange(normalizeArtifactKey(key))}
+              align="right"
+              menuWidth={255}
+              options={JOB_ARTIFACTS.map((report) => {
+                const Icon = reportIcons[report.key];
+                return {
+                  value: report.key,
+                  label: report.label,
+                  hint: report.description,
+                  icon: <Icon className="h-3.5 w-3.5" />,
+                  status: artifactAvailable(report.key, job, detail) ? "Ready" : undefined,
+                  statusTone: "ok",
+                };
+              })}
+            />
           </div>
         </div>
-        <p className="mt-1 text-[11px] text-slate-500">
-          {JOB_ARTIFACTS.find((a) => a.key === normalizeArtifactKey(artifact))?.description}
-        </p>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-4">
+      <div key={job.id} className="min-h-0 flex-1 overflow-y-auto p-4">
         {normalizeArtifactKey(artifact) === "people" && (
           <PeopleArtifact
             jobId={job.id}
@@ -159,15 +175,7 @@ function PeopleArtifact({
 }) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (!contacts.length) {
-      setSelectedId(null);
-      return;
-    }
-    setSelectedId((cur) => (cur && contacts.some((c) => c.id === cur) ? cur : contacts[0].id));
-  }, [contacts]);
-
-  const selected = contacts.find((c) => c.id === selectedId) ?? null;
+  const selected = contacts.find((c) => c.id === selectedId) ?? contacts[0] ?? null;
   const contactDrafts = useMemo(() => {
     if (!selected) return [];
     const ids = new Set([selected.id, ...(selected.sibling_contact_ids ?? [])]);
@@ -210,12 +218,12 @@ function PeopleArtifact({
   if (!contacts.length) {
     return (
       <div className="space-y-4">
-        <p className="text-sm text-slate-600">
-          No contacts yet. Run <strong>Find people</strong> below (only that stage — not the full pipeline).
+        <p className="text-sm text-body">
+          No contacts yet. Use <strong>Find people</strong> below. It runs only that step, not the whole pipeline.
         </p>
         {drafts.length > 0 ? (
           <div className="space-y-2">
-            <h4 className="text-sm font-bold text-slate-800 dark:text-white">Outreach drafts</h4>
+            <h4 className="text-sm font-semibold text-heading">Outreach drafts</h4>
             {drafts.map((d) => (
               <DraftCard key={d.id} draft={d} onRefresh={onRefresh} onLog={onLog} showContact />
             ))}
@@ -238,55 +246,46 @@ function PeopleArtifact({
               type="button"
               onClick={() => setSelectedId(c.id)}
               className={cn(
-                "mb-0.5 flex w-full items-start gap-2 rounded-lg px-2 py-2 text-left transition",
-                selectedId === c.id
-                  ? "glass-nested bg-white/55 ring-1 ring-white/60 dark:bg-white/10 dark:ring-white/15"
-                  : "hover:bg-white/25 dark:hover:bg-white/5",
+                "mb-0.5 flex w-full items-start gap-2 rounded-xl px-2 py-2 text-left outline-none transition focus-visible:ring-2 focus-visible:ring-sky-500/40",
+                selected?.id === c.id
+                  ? "bg-sky-500/[0.08] ring-1 ring-inset ring-sky-500/25 dark:bg-sky-400/[0.08] dark:ring-sky-400/25"
+                  : "hover:bg-slate-500/[0.06] dark:hover:bg-white/[0.04]",
               )}
             >
-              <User className="mt-0.5 h-3.5 w-3.5 shrink-0 text-indigo-500" />
+              <User className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden />
               <div className="min-w-0 flex-1">
-                <p className="text-xs font-semibold text-slate-900 dark:text-white">{c.full_name}</p>
-                <p className="truncate text-[10px] text-slate-500">{c.title ?? "—"}</p>
-                {email ? <p className="truncate text-[10px] text-indigo-600">{email}</p> : null}
-              </div>
+                <p className="truncate text-xs font-semibold text-heading" title={c.full_name}>{c.full_name}</p>
+                <p className="truncate text-[11px] text-muted" title={c.title ?? undefined}>{c.title ?? "No title"}</p>
+                {email ? <p className="truncate text-[11px] text-sky-700 dark:text-sky-300" title={email}>{email}</p> : null}
+                <div className="mt-1 flex flex-wrap gap-1 empty:hidden">
               {c.is_cmu_alumni ? (
-                <span className="shrink-0 rounded-full bg-red-100 px-1.5 py-0.5 text-[8px] font-bold text-red-600">
-                  Alumni
-                </span>
+                <Badge tone="danger">Alumni</Badge>
               ) : null}
               {(c.shared_jobs?.length ?? 0) > 0 ? (
-                <span
-                  className="shrink-0 rounded-full bg-sky-100 px-1.5 py-0.5 text-[8px] font-bold text-sky-800 dark:bg-sky-950/50 dark:text-sky-200"
-                  title={`Also network for: ${c.shared_jobs!.map((j) => j.title).join("; ")}`}
-                >
+                <Badge tone="info" title={`Also a contact for: ${c.shared_jobs!.map((j) => j.title).join("; ")}`}>
                   +{c.shared_jobs!.length} role{c.shared_jobs!.length > 1 ? "s" : ""}
-                </span>
+                </Badge>
               ) : null}
               {c.shared_jobs?.some((j) => j.outreach_sent) ? (
-                <span
-                  className="shrink-0 rounded-full bg-amber-100 px-1.5 py-0.5 text-[8px] font-bold text-amber-900"
+                <Badge
+                  tone="warn"
                   title={`Already emailed for: ${c.shared_jobs!.filter((j) => j.outreach_sent).map((j) => j.title).join("; ")}`}
                 >
-                  reached
-                </span>
+                  Emailed
+                </Badge>
               ) : null}
               {c.send_email_enabled ? (
-                <span
-                  className="shrink-0 rounded-full bg-emerald-100 px-1.5 py-0.5 text-[8px] font-bold text-emerald-800"
-                  title="Send email ON for Cursor-assisted sending"
-                >
-                  send
-                </span>
+                <Badge tone="success" title="Included when emails are sent for this role">
+                  Will email
+                </Badge>
               ) : null}
               {c.employment_status === "departed" ? (
-                <span
-                  className="shrink-0 rounded-full bg-amber-100 px-1.5 py-0.5 text-[8px] font-bold text-amber-800"
-                  title={c.employment_reason ?? "No longer at this company"}
-                >
-                  left
-                </span>
+                <Badge tone="warn" title={c.employment_reason ?? "No longer at this company"}>
+                  Left company
+                </Badge>
               ) : null}
+                </div>
+              </div>
             </button>
           );
         })}
@@ -294,6 +293,7 @@ function PeopleArtifact({
 
       {selected ? (
         <ContactDetail
+          key={selected.id}
           contact={selected}
           companyName={companyName}
           companyDomain={companyDomain}
@@ -305,8 +305,8 @@ function PeopleArtifact({
       </div>
       {drafts.length > 0 ? (
         <div className="space-y-2 border-t border-slate-200/60 pt-3 dark:border-slate-700/60">
-          <h4 className="text-sm font-bold text-slate-800 dark:text-white">
-            All outreach drafts ({drafts.length})
+          <h4 className="text-sm font-semibold text-heading">
+            All outreach drafts <span className="font-normal tabular-nums text-muted">{drafts.length}</span>
           </h4>
           {drafts.map((d) => (
             <DraftCard key={d.id} draft={d} onRefresh={onRefresh} onLog={onLog} showContact />
@@ -337,7 +337,7 @@ function ContactDetail({
   const [copied, setCopied] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [editingCs, setEditingCs] = useState(false);
-  const [csDraft, setCsDraft] = useState("");
+  const [csDraft, setCsDraft] = useState(contact.careershift_email || "");
   const [sendBusy, setSendBusy] = useState(false);
 
   useEffect(() => {
@@ -348,11 +348,6 @@ function ContactDetail({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [confirmDelete]);
-
-  useEffect(() => {
-    setEditingCs(false);
-    setCsDraft(contact.careershift_email || "");
-  }, [contact.id, contact.careershift_email]);
 
   const aiEmail =
     contact.email_ai_guess ||
@@ -423,152 +418,144 @@ function ContactDetail({
       <div className="flex items-start gap-3">
         <CompanyLogo domain={companyDomain} company={companyName} size={44} circular />
         <div className="min-w-0 flex-1">
-          <p className="text-xs font-bold uppercase text-indigo-600">{companyName}</p>
-          <h3 className="text-lg font-bold text-slate-900 dark:text-white">{contact.full_name}</h3>
-          <p className="text-sm text-slate-500">{contact.title ?? "—"}</p>
+          <p className="truncate text-xs font-medium text-muted">{companyName}</p>
+          <h3 className="text-base font-semibold leading-snug text-heading [overflow-wrap:anywhere]" title={contact.full_name}>
+            {contact.full_name}
+          </h3>
+          <p className="truncate text-sm text-muted" title={contact.title ?? undefined}>
+            {contact.title ?? "No title"}
+          </p>
           <div className="mt-2 flex flex-wrap items-center gap-1.5">
             {contact.is_cmu_alumni ? (
-              <span className="rounded-full bg-red-100 px-2 py-0.5 text-[10px] font-bold text-red-600">Alumni</span>
+              <Badge tone="danger">Alumni</Badge>
             ) : null}
             {contact.has_research ? (
-              <span className="rounded-full bg-violet-100 px-2 py-0.5 text-[10px] font-bold text-violet-700">
-                Researched
-              </span>
+              <Badge tone="violet">Researched</Badge>
             ) : null}
             {(contact.shared_jobs?.length ?? 0) > 0 ? (
-              <span
-                className="rounded-full bg-sky-100 px-2 py-0.5 text-[10px] font-bold text-sky-800 dark:bg-sky-950/50 dark:text-sky-200"
-                title="Use one email mentioning all roles — this person is in your network for multiple jobs at this company."
+              <Badge
+                tone="info"
+                className="max-w-full"
+                title={`This person is a contact for several roles here. Mention them all in one email: ${contact.shared_jobs!.map((j) => j.title).join("; ")}`}
               >
-                Also for {contact.shared_jobs!.map((j) => j.title).join(" · ")}
-              </span>
+                <span className="truncate">Also for {contact.shared_jobs!.map((j) => j.title).join(", ")}</span>
+              </Badge>
             ) : null}
             {contact.shared_jobs?.some((j) => j.outreach_sent) ? (
-              <span
-                className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900"
-                title="Outreach already sent for another role at this company — mention both roles in one follow-up instead of a second cold email."
+              <Badge
+                tone="warn"
+                className="max-w-full"
+                title="You already emailed them about another role here. Mention both roles in one follow-up instead of a second cold email."
               >
-                Already reached for{" "}
-                {contact.shared_jobs!.filter((j) => j.outreach_sent).map((j) => j.title).join(" · ")}
-              </span>
+                <span className="truncate">
+                  Emailed for {contact.shared_jobs!.filter((j) => j.outreach_sent).map((j) => j.title).join(", ")}
+                </span>
+              </Badge>
             ) : null}
             {contact.linkedin_url ? (
               <a
                 href={contact.linkedin_url}
                 target="_blank"
                 rel="noreferrer"
-                className="inline-flex items-center gap-1 rounded-full bg-[#0A66C2] px-2.5 py-1 text-[10px] font-bold text-white"
+                className={LINK_BUTTON_SM}
               >
-                <Link2 className="h-3 w-3" /> LinkedIn
+                <Link2 className="h-3.5 w-3.5" aria-hidden /> LinkedIn
               </a>
             ) : null}
             {confirmDelete ? (
-              <span className="inline-flex items-center gap-1 rounded-full border border-red-200 bg-red-50 px-2 py-1 text-[10px] dark:border-red-800 dark:bg-red-950/40">
-                <button
-                  type="button"
-                  className="font-bold text-red-700"
+              <span className="inline-flex items-center gap-1.5 rounded-lg bg-rose-500/[0.07] py-0.5 pl-2.5 pr-0.5 text-xs text-body ring-1 ring-inset ring-rose-500/20">
+                Delete contact?
+                <Button size="sm" variant="ghost" onClick={() => setConfirmDelete(false)}>
+                  Cancel
+                </Button>
+                <Button
+                  size="sm"
+                  variant="danger"
                   onClick={async () => {
                     setConfirmDelete(false);
-                    await api.deleteContact(contact.id);
-                    onLog(`Deleted ${contact.full_name}`);
-                    onRefresh();
+                    try {
+                      await api.deleteContact(contact.id);
+                      onLog(`Deleted ${contact.full_name}`);
+                      onRefresh();
+                    } catch (e) {
+                      onLog(`Couldn't delete ${contact.full_name}: ${e instanceof Error ? e.message : String(e)}`);
+                    }
                   }}
                 >
                   Delete
-                </button>
-                <button
-                  type="button"
-                  className="font-semibold text-slate-600"
-                  onClick={() => setConfirmDelete(false)}
-                >
-                  Cancel
-                </button>
+                </Button>
               </span>
             ) : (
-              <button
-                type="button"
+              <IconButton
+                label="Delete contact"
+                tone="danger"
+                icon={<Trash2 className="h-3.5 w-3.5" />}
                 onClick={() => setConfirmDelete(true)}
-                className="rounded-full border border-red-200 p-1 text-red-500"
-                aria-label="Delete contact"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-              </button>
+              />
             )}
           </div>
         </div>
       </div>
 
       {/* AI email — address visible next to copy */}
-      <div className="rounded-xl border border-violet-200/80 bg-violet-50/70 p-3 dark:border-violet-500/30 dark:bg-violet-950/30">
+      <div className="glass-nested rounded-xl p-3">
         <div className="mb-2 flex flex-wrap items-center gap-2">
-          <Mail className="h-3.5 w-3.5 text-violet-600" />
-          <span className="text-[10px] font-bold uppercase tracking-wide text-violet-700 dark:text-violet-300">
-            Email
-          </span>
-          <span className="inline-flex items-center gap-0.5 rounded-full bg-violet-100 px-2 py-0.5 text-[9px] font-bold text-violet-700 dark:bg-violet-900/60 dark:text-violet-200">
-            <Sparkles className="h-2.5 w-2.5" /> AI gen
-          </span>
+          <Mail className="h-3.5 w-3.5 text-slate-400" aria-hidden />
+          <span className="text-xs font-semibold text-heading">Email</span>
+          <Badge tone="violet" icon={<Sparkles className="h-3 w-3" aria-hidden />} title="Guessed by AI from the company's email pattern">
+            AI guess
+          </Badge>
         </div>
         {aiEmail ? (
           <div className="flex flex-wrap items-center gap-2">
-            <code className="min-w-0 flex-1 truncate rounded-lg bg-white/80 px-2.5 py-1.5 text-sm font-semibold text-slate-800 dark:bg-slate-900/50 dark:text-slate-100">
+            <code
+              className="min-w-0 flex-1 truncate rounded-lg bg-white/70 px-2.5 py-1.5 text-sm font-medium text-heading dark:bg-white/[0.04]"
+              title={aiEmail}
+            >
               {aiEmail}
             </code>
-            <button
-              type="button"
-              onClick={() => onCopy("ai", aiEmail)}
-              className="inline-flex shrink-0 items-center gap-1 rounded-full border border-violet-300 bg-white px-3 py-1.5 text-xs font-semibold text-violet-700 hover:bg-violet-50 dark:border-violet-500/40 dark:bg-slate-900 dark:text-violet-200"
-            >
-              <Copy className="h-3.5 w-3.5" />
-              {copied === "ai" ? "Copied!" : "Copy email"}
-            </button>
+            <Button size="sm" icon={<Copy className="h-3.5 w-3.5" aria-hidden />} onClick={() => onCopy("ai", aiEmail)}>
+              {copied === "ai" ? "Copied" : "Copy email"}
+            </Button>
           </div>
         ) : (
-          <p className="text-xs text-violet-800/80 dark:text-violet-200/80">
-            No AI email guess yet — run People discovery / research to generate one.
-          </p>
+          <p className="text-xs text-muted">No email guess yet. Find people or Research suggests one.</p>
         )}
       </div>
 
       {/* CareerShift email — separate space */}
-      <div className="rounded-xl border border-emerald-200/80 bg-emerald-50/70 p-3 dark:border-emerald-500/30 dark:bg-emerald-950/25">
+      <div className="glass-nested rounded-xl p-3">
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
-            <Mail className="h-3.5 w-3.5 text-emerald-700" />
-            <span className="text-[10px] font-bold uppercase tracking-wide text-emerald-800 dark:text-emerald-300">
-              CareerShift email
-            </span>
+            <Mail className="h-3.5 w-3.5 text-slate-400" aria-hidden />
+            <span className="text-xs font-semibold text-heading">CareerShift email</span>
             {contact.careershift_email_manual ? (
-              <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[9px] font-bold text-amber-900 dark:bg-amber-900/50 dark:text-amber-100">
-                Manual
-              </span>
+              <Badge tone="warn" title="Entered by hand">Added by you</Badge>
             ) : contact.careershift_email_fetched ? (
-              <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[9px] font-bold text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200">
-                Fetched
-              </span>
+              <Badge tone="success">Verified</Badge>
             ) : null}
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={<Pencil className="h-3.5 w-3.5" aria-hidden />}
               onClick={() => {
                 setCsDraft(csEmail || "");
                 setEditingCs((v) => !v);
               }}
-              className="inline-flex items-center gap-1 rounded-full border border-emerald-300 bg-white px-2.5 py-1 text-[10px] font-bold text-emerald-800 dark:border-emerald-500/40 dark:bg-slate-900 dark:text-emerald-200"
             >
-              <Pencil className="h-3 w-3" />
               {editingCs ? "Cancel" : "Edit"}
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              loading={csLoading}
+              icon={<RefreshCw className="h-3.5 w-3.5" aria-hidden />}
               onClick={fetchCs}
-              disabled={csLoading}
-              className="inline-flex items-center gap-1 rounded-full border border-emerald-300 bg-white px-2.5 py-1 text-[10px] font-bold text-emerald-800 disabled:opacity-60 dark:border-emerald-500/40 dark:bg-slate-900 dark:text-emerald-200"
             >
-              <RefreshCw className={cn("h-3 w-3", csLoading && "animate-spin")} />
               {csLoading ? "Fetching…" : csEmail ? "Refresh" : "Fetch"}
-            </button>
+            </Button>
           </div>
         </div>
         {editingCs ? (
@@ -578,59 +565,51 @@ function ContactDetail({
               value={csDraft}
               onChange={(e) => setCsDraft(e.target.value)}
               placeholder="name@company.com"
-              className="min-w-0 flex-1 rounded-lg border border-emerald-300 bg-white px-2.5 py-1.5 text-sm font-semibold text-slate-800 outline-none focus:ring-2 focus:ring-emerald-400/50 dark:border-emerald-500/40 dark:bg-slate-900 dark:text-slate-100"
+              aria-label="CareerShift email"
+              className="glass-input h-8 min-w-0 flex-1 rounded-lg px-2.5 text-sm"
             />
-            <button
-              type="button"
-              onClick={saveCsManual}
-              className="inline-flex shrink-0 items-center gap-1 rounded-full border border-emerald-600 bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
-            >
+            <Button size="sm" onClick={saveCsManual}>
               Save
-            </button>
+            </Button>
           </div>
         ) : csEmail ? (
           <div className="flex flex-wrap items-center gap-2">
-            <code className="min-w-0 flex-1 truncate rounded-lg bg-white/80 px-2.5 py-1.5 text-sm font-semibold text-slate-800 dark:bg-slate-900/50 dark:text-slate-100">
+            <code
+              className="min-w-0 flex-1 truncate rounded-lg bg-white/70 px-2.5 py-1.5 text-sm font-medium text-heading dark:bg-white/[0.04]"
+              title={csEmail}
+            >
               {csEmail}
             </code>
-            <button
-              type="button"
-              onClick={() => onCopy("cs", csEmail)}
-              className="inline-flex shrink-0 items-center gap-1 rounded-full border border-emerald-300 bg-white px-3 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-50 dark:border-emerald-500/40 dark:bg-slate-900 dark:text-emerald-200"
-            >
-              <Copy className="h-3.5 w-3.5" />
-              {copied === "cs" ? "Copied!" : "Copy"}
-            </button>
+            <Button size="sm" icon={<Copy className="h-3.5 w-3.5" aria-hidden />} onClick={() => onCopy("cs", csEmail)}>
+              {copied === "cs" ? "Copied" : "Copy email"}
+            </Button>
           </div>
         ) : (
-          <p className="text-xs text-emerald-900/75 dark:text-emerald-100/75">
-            Not fetched yet — click Fetch, or Edit to paste the address from CareerShift.
-          </p>
+          <p className="text-xs text-muted">Not looked up yet. Fetch it, or use Edit to paste it from CareerShift.</p>
         )}
       </div>
 
-      {/* Send-email opt-in for Cursor-assisted sending */}
-      <div className="rounded-xl border border-slate-200/80 bg-slate-50/80 p-3 dark:border-slate-600/50 dark:bg-slate-900/40">
+      {/* Whether this contact is included when sending */}
+      <div className="glass-nested rounded-xl p-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <p className="text-[10px] font-bold uppercase tracking-wide text-slate-600 dark:text-slate-300">
-              Send email
-            </p>
-            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+            <p className="text-xs font-semibold text-heading">Include in sending</p>
+            <p className="mt-0.5 text-xs text-muted">
               {sendEnabled
-                ? "On — included when you ask Cursor to send for this role."
-                : "Off — Cursor will skip this person."}
+                ? "On. This person gets an email when you send for this role."
+                : "Off. This person is skipped when you send."}
             </p>
           </div>
           <button
             type="button"
             role="switch"
             aria-checked={sendEnabled}
+            aria-label={`Include ${contact.full_name} when sending`}
             disabled={sendBusy}
             onClick={toggleSendEmail}
             className={cn(
-              "relative inline-flex h-7 w-[3.25rem] shrink-0 items-center rounded-full transition",
-              sendEnabled ? "bg-emerald-600" : "bg-slate-300 dark:bg-slate-600",
+              "relative inline-flex h-7 w-[3.25rem] shrink-0 items-center rounded-full outline-none transition focus-visible:ring-2 focus-visible:ring-sky-500/40",
+              sendEnabled ? "bg-emerald-600 dark:bg-emerald-500" : "bg-slate-300 dark:bg-slate-600",
               sendBusy && "opacity-60",
             )}
           >
@@ -645,17 +624,15 @@ function ContactDetail({
       </div>
 
       {contact.research_hook ? (
-        <p className="rounded-lg bg-violet-50 px-3 py-2 text-xs italic text-violet-900 dark:bg-violet-950/40 dark:text-violet-200">
+        <p className="rounded-xl bg-violet-500/[0.07] px-3 py-2 text-xs text-violet-900 dark:text-violet-200">
           {contact.research_hook}
         </p>
       ) : null}
 
       <div>
-        <h4 className="mb-2 text-sm font-bold text-slate-800 dark:text-white">
-          Outreach message drafts
-        </h4>
+        <h4 className="mb-2 text-sm font-semibold text-heading">Outreach drafts</h4>
         {!drafts.length ? (
-          <p className="text-sm text-slate-500">No drafts yet — run outreach from Signal or Jobs.</p>
+          <p className="text-sm text-muted">No drafts yet. Use Outreach below to write them.</p>
         ) : (
           <div className="space-y-3">
             {emailDrafts.map((d) => (
@@ -669,6 +646,10 @@ function ContactDetail({
       </div>
     </div>
   );
+}
+
+function sentence(text: string): string {
+  return text ? text.charAt(0).toUpperCase() + text.slice(1).toLowerCase() : text;
 }
 
 function DraftCard({
@@ -701,31 +682,29 @@ function DraftCard({
   };
 
   const hasSubject = Boolean(draft.subject?.trim());
-  const copyBtnClass =
-    "inline-flex items-center gap-1 rounded-full border border-indigo-200 px-2 py-1 text-[10px] font-semibold text-indigo-700 hover:bg-indigo-50 dark:border-indigo-500/40 dark:text-indigo-200 dark:hover:bg-indigo-950/40";
 
   return (
     <div className="glass-nested rounded-xl p-3">
       <div className="mb-2 flex flex-wrap items-center gap-2">
         {draft.channel === "linkedin" ? (
-          <Link2 className="h-3.5 w-3.5 text-indigo-600" />
+          <Link2 className="h-3.5 w-3.5 text-slate-400" aria-hidden />
         ) : (
-          <Mail className="h-3.5 w-3.5 text-indigo-600" />
+          <Mail className="h-3.5 w-3.5 text-slate-400" aria-hidden />
         )}
-        <span className="text-[10px] font-bold uppercase text-indigo-600">{draft.channel}</span>
+        <span className="text-xs font-semibold text-heading">
+          {draft.channel === "linkedin" ? "LinkedIn" : draft.channel === "email" ? "Email" : sentence(draft.channel)}
+        </span>
         {showContact && draft.contact_name ? (
-          <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-            {draft.contact_name}
-          </span>
+          <span className="text-xs text-muted">to {draft.contact_name}</span>
         ) : null}
         {draft.ai_generated !== false && (
-          <span className="flex items-center gap-0.5 rounded-full bg-violet-100 px-2 py-0.5 text-[9px] font-bold text-violet-700">
-            <Sparkles className="h-3 w-3" /> AI
-          </span>
+          <Badge tone="violet" icon={<Sparkles className="h-3 w-3" aria-hidden />}>
+            AI draft
+          </Badge>
         )}
         {draft.needs_review ? (
-          <span
-            className="rounded-full bg-amber-100 px-2 py-0.5 text-[9px] font-bold text-amber-800 dark:bg-amber-500/20 dark:text-amber-200"
+          <Badge
+            tone="warn"
             title={[
               ...(draft.voice_issues ?? []),
               ...(draft.low_confidence_research
@@ -734,63 +713,73 @@ function DraftCard({
             ].join("\n")}
           >
             Check before sending
-          </span>
+          </Badge>
         ) : null}
         <div className="ml-auto flex flex-wrap items-center gap-1">
           {hasSubject ? (
             <>
-              <button
-                type="button"
+              <Button
+                size="sm"
+                variant="ghost"
+                icon={<Copy className="h-3.5 w-3.5" aria-hidden />}
                 onClick={() => onCopy("subject", draft.subject!.trim())}
-                className={copyBtnClass}
               >
-                <Copy className="h-3 w-3" /> {copied === "subject" ? "Copied!" : "Copy subject"}
-              </button>
-              <button
-                type="button"
+                {copied === "subject" ? "Copied" : "Copy subject"}
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                icon={<Copy className="h-3.5 w-3.5" aria-hidden />}
                 onClick={() => onCopy("body", draft.body)}
-                className={copyBtnClass}
               >
-                <Copy className="h-3 w-3" /> {copied === "body" ? "Copied!" : "Copy body"}
-              </button>
+                {copied === "body" ? "Copied" : "Copy body"}
+              </Button>
             </>
           ) : (
-            <button type="button" onClick={() => onCopy("body", draft.body)} className={copyBtnClass}>
-              <Copy className="h-3 w-3" /> {copied === "body" ? "Copied!" : "Copy message"}
-            </button>
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={<Copy className="h-3.5 w-3.5" aria-hidden />}
+              onClick={() => onCopy("body", draft.body)}
+            >
+              {copied === "body" ? "Copied" : "Copy message"}
+            </Button>
           )}
         </div>
         {confirmDelete ? (
-          <span className="inline-flex items-center gap-1 text-[10px]">
-            <button
-              type="button"
-              className="font-bold text-red-600"
+          <span className="inline-flex items-center gap-1.5 rounded-lg bg-rose-500/[0.07] py-0.5 pl-2.5 pr-0.5 text-xs text-body ring-1 ring-inset ring-rose-500/20">
+            Delete draft?
+            <Button size="sm" variant="ghost" onClick={() => setConfirmDelete(false)}>
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              variant="danger"
               onClick={async () => {
                 setConfirmDelete(false);
-                await api.deleteOutreach(draft.id);
-                onLog("Draft deleted");
-                onRefresh();
+                try {
+                  await api.deleteOutreach(draft.id);
+                  onLog("Draft deleted");
+                  onRefresh();
+                } catch (e) {
+                  onLog(`Couldn't delete the draft: ${e instanceof Error ? e.message : String(e)}`);
+                }
               }}
             >
               Delete
-            </button>
-            <button type="button" className="font-semibold text-slate-500" onClick={() => setConfirmDelete(false)}>
-              Cancel
-            </button>
+            </Button>
           </span>
         ) : (
-          <button
-            type="button"
+          <IconButton
+            label="Delete draft"
+            tone="danger"
+            icon={<Trash2 className="h-3.5 w-3.5" />}
             onClick={() => setConfirmDelete(true)}
-            className="rounded p-1 text-red-400 hover:bg-red-50 hover:text-red-600"
-            aria-label="Delete draft"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-          </button>
+          />
         )}
       </div>
-      {draft.subject ? <p className="text-sm font-semibold text-slate-800 dark:text-white">{draft.subject}</p> : null}
-      <pre className="mt-2 whitespace-pre-wrap font-sans text-xs leading-relaxed text-slate-700 dark:text-slate-300">
+      {draft.subject ? <p className="text-sm font-semibold text-heading">{draft.subject}</p> : null}
+      <pre className="mt-2 whitespace-pre-wrap font-sans text-xs leading-relaxed text-body">
         {draft.body}
       </pre>
     </div>
@@ -813,17 +802,21 @@ function ResumeArtifact({
   return (
     <div className="space-y-6">
       <div className="space-y-3">
-        <h3 className="text-sm font-bold text-slate-800 dark:text-white">Resume match analysis</h3>
+        <h3 className="flex items-center gap-2 text-sm font-semibold text-heading">
+          Resume match
+          {hasReports ? (
+            <Badge tone="success" icon={<CheckCircle2 className="h-3 w-3" aria-hidden />}>
+              Ready
+            </Badge>
+          ) : null}
+        </h3>
         {hasReports ? (
           <>
-            <p className="flex items-center gap-1 text-xs text-emerald-600">
-              <CheckCircle2 className="h-3.5 w-3.5" /> Resume analysis available
-            </p>
             <ResumeAnalysisList job={job} />
           </>
         ) : (
-          <p className="text-sm text-slate-600">
-            No resume analysis yet. Run <strong>Analyze resume</strong> below — only that stage.
+          <p className="text-sm text-body">
+            No resume analysis yet. Use <strong>Analyze resume</strong> below to see how your resumes match this role.
           </p>
         )}
         <div className="border-t border-slate-200/60 pt-3 dark:border-slate-700/60">
@@ -863,7 +856,7 @@ function DocumentsArtifact({
 
   const tailor = async () => {
     setBusy(true);
-    onLog("Generating career-ops tailored CV…");
+    onLog("Building a tailored CV…");
     try {
       await api.tailorPdf(job.id);
       onLog("Tailored CV ready");
@@ -878,31 +871,22 @@ function DocumentsArtifact({
   return (
     <div className="space-y-4">
       <div className="glass-nested rounded-2xl p-4">
-        <p className="text-sm font-semibold text-heading">Tailored CV (career-ops)</p>
+        <p className="text-sm font-semibold text-heading">Tailored CV</p>
         <p className="mt-1 text-xs text-muted">
-          Fact-gated CV via career-ops <code className="text-[10px]">build-cv-html</code>. Never invents
-          claims.
+          Rewritten for this role using only facts from your resume. It never adds claims.
         </p>
-        {docs?.html_via ? (
-          <p className="mt-2 text-[10px] text-muted">Render via: {docs.html_via}</p>
-        ) : null}
         <div className="mt-3 flex flex-wrap gap-2">
-          <button
-            type="button"
-            onClick={tailor}
-            disabled={busy}
-            className="btn-primary text-sm disabled:opacity-60"
-          >
-            {busy ? "Generating…" : pdf || html ? "Regenerate CV PDF" : "Generate CV PDF"}
-          </button>
+          <Button size="sm" onClick={tailor} loading={busy}>
+            {busy ? "Building…" : pdf || html ? "Rebuild CV" : "Build CV"}
+          </Button>
           {pdf ? (
             <a
               href={tailoredDocumentHref(job.id, "pdf", docCache)}
               target="_blank"
               rel="noreferrer"
-              className="flex items-center gap-1 rounded-full border border-indigo-200 px-3 py-2 text-sm font-semibold text-indigo-700"
+              className={LINK_BUTTON_SM}
             >
-              Download PDF <ExternalLink className="h-3.5 w-3.5" />
+              <ExternalLink className="h-3.5 w-3.5" aria-hidden /> Open PDF
             </a>
           ) : null}
           {html ? (
@@ -910,17 +894,17 @@ function DocumentsArtifact({
               href={tailoredDocumentHref(job.id, "html", docCache)}
               target="_blank"
               rel="noreferrer"
-              className="flex items-center gap-1 rounded-full border border-slate-200 px-3 py-2 text-sm font-semibold text-slate-600"
+              className={LINK_BUTTON_SM}
             >
-              View HTML <ExternalLink className="h-3.5 w-3.5" />
+              <ExternalLink className="h-3.5 w-3.5" aria-hidden /> Open web version
             </a>
           ) : null}
         </div>
       </div>
       {docs?.cover_letter_text ? (
         <div className="glass-nested rounded-2xl p-4">
-          <p className="mb-2 text-sm font-semibold">Cover letter</p>
-          <pre className="whitespace-pre-wrap font-sans text-xs leading-relaxed text-slate-700 dark:text-slate-300">
+          <p className="mb-2 text-sm font-semibold text-heading">Cover letter</p>
+          <pre className="whitespace-pre-wrap font-sans text-xs leading-relaxed text-body">
             {docs.cover_letter_text}
           </pre>
         </div>
@@ -937,7 +921,16 @@ function RoleArtifact({
   sourceUrl: string | null;
 }) {
   if (!description) {
-    return <p className="text-sm text-slate-500">No job description stored for this role.</p>;
+    return (
+      <div className="space-y-3">
+        <p className="text-sm text-muted">No job description was saved for this role.</p>
+        {sourceUrl ? (
+          <a href={sourceUrl} target="_blank" rel="noreferrer" className={LINK_BUTTON_SM}>
+            <ExternalLink className="h-3.5 w-3.5" aria-hidden /> Read it on the posting
+          </a>
+        ) : null}
+      </div>
+    );
   }
   return (
     <div>
@@ -946,9 +939,9 @@ function RoleArtifact({
           href={sourceUrl}
           target="_blank"
           rel="noreferrer"
-          className="mb-3 inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:underline"
+          className="mb-3 inline-flex items-center gap-1 rounded text-xs font-semibold text-sky-700 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-sky-500/40 dark:text-sky-300"
         >
-          Open original posting <ExternalLink className="h-3 w-3" />
+          <ExternalLink className="h-3.5 w-3.5" aria-hidden /> Open the original posting
         </a>
       ) : null}
       <FormattedText text={description} />

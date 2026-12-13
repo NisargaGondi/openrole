@@ -21,12 +21,12 @@ export type VisaTag = {
 };
 
 const VARIANT_HINT: Record<VisaTagVariant, string> = {
-  opt: "Posting mentions OPT work authorization",
-  cpt: "Posting mentions CPT work authorization",
-  stem: "Role may qualify for STEM OPT extension",
-  sponsor: "Employer indicates future visa sponsorship",
-  unknown: "No OPT, CPT, or sponsorship language found — verify before applying",
-  no_sponsor: "Posting indicates no visa sponsorship or US-only authorization",
+  opt: "The posting accepts OPT work authorization.",
+  cpt: "The posting accepts CPT work authorization.",
+  stem: "The role may qualify for the STEM OPT extension.",
+  sponsor: "The employer says it can sponsor a work visa.",
+  unknown: "The posting doesn't mention OPT, CPT or sponsorship. Check before applying.",
+  no_sponsor: "The posting rules out visa sponsorship or asks for US work authorization.",
 };
 
 export function deriveVisaTags(visa?: VisaSummary | null): VisaTag[] {
@@ -34,9 +34,9 @@ export function deriveVisaTags(visa?: VisaSummary | null): VisaTag[] {
     return [
       {
         id: "unknown",
-        label: "Unknown",
+        label: "Visa unknown",
         variant: "unknown",
-        title: "Visa status not analyzed — re-ingest with pasted JD if missing",
+        title: "Visa terms haven't been checked for this role yet.",
       },
     ];
   }
@@ -72,7 +72,7 @@ export function deriveVisaTags(visa?: VisaSummary | null): VisaTag[] {
   if (visa.will_sponsor === true) {
     tags.push({
       id: "sponsor",
-      label: "F-1 sponsorship",
+      label: "Sponsors visas",
       variant: "sponsor",
       title: notes ?? VARIANT_HINT.sponsor,
     });
@@ -84,12 +84,12 @@ export function deriveVisaTags(visa?: VisaSummary | null): VisaTag[] {
         id: "f1_friendly",
         label: "F-1 friendly",
         variant: "opt",
-        title: notes ?? "Posting appears open to international students on F-1",
+        title: notes ?? "The posting looks open to international students on F-1.",
       });
     } else {
       tags.push({
         id: "unknown",
-        label: "Unknown",
+        label: "Visa unknown",
         variant: "unknown",
         title: notes ?? VARIANT_HINT.unknown,
       });

@@ -1,5 +1,8 @@
 @import "tailwindcss";
 
+/* dark: utilities follow the in-app theme toggle (.dark on <html>), not the OS setting. */
+@custom-variant dark (&:where(.dark, .dark *));
+
 :root {
   /* Ocean blue + soft green brand (was lavender / indigo) */
   --brand: #0b7ea8;
@@ -36,7 +39,7 @@
   --glass-nested-border: rgba(255, 255, 255, 0.64);
   --log-bg: linear-gradient(180deg, #0a1628 0%, #0f3a52 100%);
   --activity-text: #e2e8f0;
-  --signal-chrome-h: 5.25rem;
+  --signal-chrome-h: 4.25rem; /* AppChrome measures and overrides this at runtime */
 }
 
 @media (min-width: 1280px) {
@@ -158,6 +161,11 @@ body {
     height: auto;
     min-height: calc(100dvh - var(--signal-chrome-h) - 0.75rem);
   }
+
+  .jobs-page {
+    height: calc(100dvh - var(--signal-chrome-h) - 0.75rem);
+    min-height: 0;
+  }
 }
 
 .text-body {
@@ -278,18 +286,23 @@ body {
   -webkit-text-fill-color: transparent;
 }
 
+/* Legacy class; new code uses <Button variant="primary"> from ui.tsx. */
 .btn-primary {
   background: linear-gradient(135deg, #0b7ea8, #2f9b78);
   color: white;
   font-weight: 600;
-  border-radius: 9999px;
-  padding: 0.5rem 1.25rem;
-  box-shadow: 0 4px 16px rgba(11, 126, 168, 0.28);
-  transition: transform 0.15s ease, box-shadow 0.15s ease;
+  border-radius: 0.5rem;
+  padding: 0.5rem 1rem;
+  box-shadow: 0 1px 2px rgba(8, 47, 73, 0.25);
+  transition: filter 0.15s ease;
 }
 .btn-primary:hover {
-  transform: translateY(-1px);
-  box-shadow: 0 6px 24px rgba(47, 155, 120, 0.32);
+  filter: brightness(1.1);
+}
+.btn-primary:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  filter: none;
 }
 
 .activity-log {
@@ -526,36 +539,37 @@ body {
   color: var(--text-body);
 }
 
-.dark .text-slate-400 {
+.dark .text-slate-400:not([class*="dark:text-"]):not([class*="dark:hover:text-"]) {
   color: #94a3b8 !important;
 }
-.dark .text-slate-500 {
+.dark .text-slate-500:not([class*="dark:text-"]):not([class*="dark:hover:text-"]) {
   color: #94a3b8 !important;
 }
-.dark .text-slate-600 {
+.dark .text-slate-600:not([class*="dark:text-"]):not([class*="dark:hover:text-"]) {
   color: #cbd5e1 !important;
 }
-.dark .text-slate-700 {
+.dark .text-slate-700:not([class*="dark:text-"]):not([class*="dark:hover:text-"]) {
   color: #e2e8f0 !important;
 }
-.dark .text-slate-800 {
+.dark .text-slate-800:not([class*="dark:text-"]):not([class*="dark:hover:text-"]) {
   color: #f1f5f9 !important;
 }
-.dark .text-slate-900 {
+.dark .text-slate-900:not([class*="dark:text-"]):not([class*="dark:hover:text-"]) {
   color: #f8fafc !important;
 }
 
-/* Light mode: bump low-contrast slate utilities on pale backgrounds */
-.text-slate-400 {
+/* Light mode: bump low-contrast slate utilities on pale backgrounds.
+   Elements that declare their own hover/dark colours opt out, so those states still work. */
+html:not(.dark) .text-slate-400:not([class*="hover:text-"]) {
   color: #64748b;
 }
-.text-slate-500 {
+html:not(.dark) .text-slate-500:not([class*="hover:text-"]) {
   color: #475569;
 }
-.text-slate-600 {
+html:not(.dark) .text-slate-600:not([class*="hover:text-"]) {
   color: #334155;
 }
-.text-slate-700 {
+html:not(.dark) .text-slate-700:not([class*="hover:text-"]) {
   color: #1e293b;
 }
 

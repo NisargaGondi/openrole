@@ -13,6 +13,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { ChevronUp, GripVertical, Loader2, X } from "lucide-react";
+import { Badge, Button, IconButton } from "@/components/signal/ui";
 import { api } from "@/lib/api";
 import {
   clearPipelineRuns,
@@ -188,9 +189,9 @@ function PipelineRunsChip({
   const chipBar = (
     <div
       className={cn(
-        "flex overflow-hidden rounded-2xl border border-orange-200/80 bg-white/95 shadow-lg shadow-orange-500/10 backdrop-blur-xl",
-        "dark:border-orange-500/30 dark:bg-slate-900/95",
-        open && "ring-2 ring-orange-300/60 dark:ring-orange-500/40",
+        "flex overflow-hidden rounded-2xl border border-slate-200/80 bg-white/95 shadow-lg shadow-slate-900/10 backdrop-blur-xl",
+        "dark:border-white/10 dark:bg-slate-900/95 dark:shadow-black/40",
+        open && "ring-2 ring-sky-500/30",
         dragging && "cursor-grabbing",
       )}
     >
@@ -203,8 +204,9 @@ function PipelineRunsChip({
         onPointerUp={onDragPointerUp}
         onPointerCancel={onDragPointerUp}
         className={cn(
-          "flex shrink-0 touch-none items-center justify-center border-r border-orange-100 px-1.5 text-slate-400",
-          "hover:bg-orange-50 hover:text-slate-600 dark:border-orange-500/20 dark:hover:bg-orange-950/40",
+          "flex shrink-0 touch-none items-center justify-center border-r border-slate-200/70 px-1.5 text-slate-400 outline-none",
+          "hover:bg-slate-100/80 hover:text-slate-600 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sky-500/40",
+          "dark:border-white/10 dark:hover:bg-white/[0.06]",
           dragging ? "cursor-grabbing" : "cursor-grab",
         )}
       >
@@ -215,23 +217,21 @@ function PipelineRunsChip({
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
         aria-label={`${count} pipeline${count === 1 ? "" : "s"} running`}
-        className="flex min-w-0 flex-1 items-center gap-2.5 px-3 py-2.5 text-left"
+        title="Show running pipelines"
+        className="flex min-w-0 flex-1 items-center gap-2.5 px-3 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sky-500/40"
       >
-        <span className="relative flex h-8 w-8 shrink-0 items-center justify-center">
-          <span className="absolute inset-0 animate-ping rounded-full bg-orange-400/40" />
-          <span className="relative flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-br from-orange-400 to-sky-500 text-white">
-            <Loader2 className="h-4 w-4 animate-spin" />
-          </span>
+        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-sky-500/10 text-sky-600 dark:text-sky-300">
+          <Loader2 className="h-3.5 w-3.5 animate-spin" />
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block text-sm font-bold text-slate-900 dark:text-white">
+          <span className="block text-sm font-semibold text-heading">
             {cancellingCount === count
               ? `Cancelling ${count}…`
               : `${count} pipeline${count === 1 ? "" : "s"} running`}
           </span>
-          <span className="block truncate text-xs text-slate-500">
+          <span className="block truncate text-xs text-muted">
             {preview}
-            {count > 2 ? ` +${count - 2}` : ""} · click for details · drag grip to move
+            {count > 2 ? ` and ${count - 2} more` : ""}
           </span>
         </span>
         <ChevronUp
@@ -257,83 +257,62 @@ function PipelineRunsChip({
         {open ? (
           <div
             className={cn(
-              "max-h-[min(24rem,45vh)] overflow-y-auto rounded-2xl border border-orange-200/80 bg-white/95 shadow-xl shadow-orange-500/10 backdrop-blur-xl dark:border-orange-500/30 dark:bg-slate-900/95",
+              "max-h-[min(24rem,45vh)] overflow-y-auto rounded-2xl border border-slate-200/80 bg-white/95 shadow-xl shadow-slate-900/10 backdrop-blur-xl dark:border-white/10 dark:bg-slate-900/95 dark:shadow-black/40",
               panelAbove ? "mb-2" : "mt-2",
             )}
           >
-          <div className="sticky top-0 flex items-center justify-between gap-2 border-b border-orange-100/80 bg-white/90 px-3.5 py-2 dark:border-orange-500/20 dark:bg-slate-900/90">
-            <p className="text-xs font-bold uppercase tracking-wide text-orange-700 dark:text-orange-300">
-              Running pipelines
-            </p>
-            <button
-              type="button"
-              onClick={() => setOpen(false)}
-              className="rounded-full p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-800"
-              aria-label="Close pipeline list"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
+          <div className="sticky top-0 flex items-center justify-between gap-2 border-b border-slate-200/70 bg-white/90 py-1.5 pl-3.5 pr-1.5 dark:border-white/10 dark:bg-slate-900/90">
+            <p className="text-xs font-semibold text-heading">Running pipelines</p>
+            <IconButton label="Close pipeline list" icon={<X className="h-3.5 w-3.5" />} onClick={() => setOpen(false)} />
           </div>
           {cancelError ? (
-            <div className="border-b border-red-100 bg-red-50 px-3.5 py-2 text-xs font-semibold text-red-700 dark:border-red-500/30 dark:bg-red-950/50 dark:text-red-200">
+            <div
+              role="alert"
+              className="border-b border-rose-200/70 bg-rose-50 px-3.5 py-2 text-xs font-medium text-rose-700 dark:border-rose-500/25 dark:bg-rose-500/10 dark:text-rose-200"
+            >
               {cancelError}
             </div>
           ) : null}
-          <ul className="divide-y divide-slate-100 dark:divide-slate-800">
+          <ul className="divide-y divide-slate-200/70 dark:divide-white/[0.06]">
             {activeRuns.map((run) => {
               const isCancel = run.status === "cancelling";
               const stage = pipelineStageLabel(run);
               return (
-                <li key={run.jobId} className="flex items-start gap-3 px-3.5 py-3">
-                  <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-orange-400 to-sky-500 text-white">
+                <li key={run.jobId} className="flex items-start gap-3 px-3.5 py-2.5">
+                  <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-sky-500/10 text-sky-600 dark:text-sky-300">
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   </span>
                   <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <p className="truncate text-sm font-semibold text-slate-900 dark:text-white">
-                        {run.company ?? "Company"}
-                      </p>
-                      <span
-                        className={cn(
-                          "shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide",
-                          isCancel
-                            ? "bg-red-100 text-red-700 dark:bg-red-950/50 dark:text-red-200"
-                            : "bg-orange-100 text-orange-800 dark:bg-orange-950/50 dark:text-orange-200",
-                        )}
-                      >
-                        {stage}
-                      </span>
+                    <div className="flex min-w-0 items-center gap-2">
+                      <p className="truncate text-sm font-semibold text-heading">{run.company ?? "Company"}</p>
+                      <Badge tone={isCancel ? "danger" : "info"}>{stage}</Badge>
                     </div>
                     {run.role ? (
-                      <p className="mt-0.5 truncate text-xs font-medium text-slate-700 dark:text-slate-300">
+                      <p className="mt-0.5 truncate text-xs text-body" title={run.role}>
                         {run.role}
                       </p>
                     ) : null}
-                    <p className="mt-0.5 truncate text-[11px] text-slate-500">
+                    <p className="mt-0.5 truncate text-[11px] text-muted">
                       {run.step === "pipeline" && run.phase
-                        ? "Full pipeline · continues on server"
-                        : "Continues on server — safe to switch tabs"}
+                        ? "Full pipeline. Keeps running if you leave this page."
+                        : "Keeps running if you leave this page."}
                     </p>
                   </div>
-                  <div className="flex shrink-0 flex-col gap-1">
+                  <div className="flex shrink-0 items-center gap-1.5">
                     <Link
                       href={`/?job=${run.jobId}&step=${run.step}`}
                       onClick={() => {
                         saveSession({ jobId: run.jobId, step: run.step });
                         setOpen(false);
                       }}
-                      className="rounded-full bg-sky-100 px-2.5 py-1 text-[10px] font-semibold text-sky-700 hover:bg-sky-200 dark:bg-sky-900 dark:text-sky-200"
+                      className="inline-flex h-7 items-center rounded-lg border border-slate-200/80 bg-white/60 px-2.5 text-[11px] font-semibold text-slate-700 outline-none transition hover:border-slate-300 hover:bg-white/90 focus-visible:ring-2 focus-visible:ring-sky-500/40 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-200 dark:hover:bg-white/[0.08]"
                     >
                       View
                     </Link>
                     {!isCancel ? (
-                      <button
-                        type="button"
-                        onClick={() => void requestCancel(run.jobId)}
-                        className="rounded-full border border-red-200 px-2.5 py-1 text-[10px] font-semibold text-red-600"
-                      >
+                      <Button variant="danger" size="sm" onClick={() => void requestCancel(run.jobId)}>
                         Cancel
-                      </button>
+                      </Button>
                     ) : null}
                   </div>
                 </li>
@@ -456,7 +435,7 @@ export function PipelineRunProvider({ children }: { children: React.ReactNode })
           savePipelineRuns(merged);
           return merged;
         });
-        setCancelError("Cancel failed — pipeline still running. Check the API and try again.");
+        setCancelError("Couldn't cancel. The pipeline is still running, so try again in a moment.");
         return false;
       }
     },

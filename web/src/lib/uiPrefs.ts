@@ -8,13 +8,17 @@ const NOTIF_SEEN_KEY = "openrole_notif_seen_id";
 
 export type JobsFilterPrefs = {
   query: string;
-  statusFilter: string;
+  /** Pipeline stages to show; empty = every stage. */
+  statusFilters: string[];
   sort: JobSortKey;
   freshOnly: boolean;
   startupsOnly: boolean;
   grad2026: boolean;
   grad2027: boolean;
   newGradOnly: boolean;
+  /** Qualify score 4.0 or higher. */
+  strongOnly: boolean;
+  noDealbreakers: boolean;
 };
 
 export type LiveUpdatePrefs = {
@@ -26,13 +30,15 @@ export type LiveUpdatePrefs = {
 
 export const DEFAULT_JOBS_FILTERS: JobsFilterPrefs = {
   query: "",
-  statusFilter: "all",
+  statusFilters: [],
   sort: "newest",
   freshOnly: false,
   startupsOnly: false,
   grad2026: false,
   grad2027: false,
   newGradOnly: false,
+  strongOnly: false,
+  noDealbreakers: false,
 };
 
 export const DEFAULT_LIVE_UPDATES: LiveUpdatePrefs = {
@@ -41,7 +47,7 @@ export const DEFAULT_LIVE_UPDATES: LiveUpdatePrefs = {
   showPipelineBanner: true,
 };
 
-const SORT_KEYS = new Set<string>(["newest", "shortlist", "company_tier", "startups", "eval_score"]);
+const SORT_KEYS = new Set<string>(["newest", "shortlist", "company_tier", "eval_score"]);
 
 function readJson(key: string): Record<string, unknown> | null {
   if (typeof window === "undefined") return null;
@@ -68,22 +74,30 @@ function writeJson(key: string, value: unknown) {
 export function loadJobsFilterPrefs(): JobsFilterPrefs {
   const raw = readJson(FILTERS_KEY);
   if (!raw) return { ...DEFAULT_JOBS_FILTERS };
+  const d = DEFAULT_JOBS_FILTERS;
+  const bool = (k: keyof JobsFilterPrefs) => (typeof raw[k] === "boolean" ? (raw[k] as boolean) : (d[k] as boolean));
+  // "Startups only" used to be a sort option; it is a filter now.
+  const legacyStartupSort = raw.sort === "startups";
   const sort =
-    typeof raw.sort === "string" && SORT_KEYS.has(raw.sort)
-      ? (raw.sort as JobSortKey)
-      : DEFAULT_JOBS_FILTERS.sort;
+    typeof raw.sort === "string" && SORT_KEYS.has(raw.sort) ? (raw.sort as JobSortKey) : d.sort;
+  // Older prefs stored one stage as a string ("all" = every stage).
+  let statusFilters: string[] = [];
+  if (Array.isArray(raw.statusFilters)) {
+    statusFilters = raw.statusFilters.filter((v): v is string => typeof v === "string");
+  } else if (typeof raw.statusFilter === "string" && raw.statusFilter !== "all") {
+    statusFilters = [raw.statusFilter];
+  }
   return {
-    query: typeof raw.query === "string" ? raw.query : DEFAULT_JOBS_FILTERS.query,
-    statusFilter:
-      typeof raw.statusFilter === "string" ? raw.statusFilter : DEFAULT_JOBS_FILTERS.statusFilter,
+    query: typeof raw.query === "string" ? raw.query : d.query,
+    statusFilters,
     sort,
-    freshOnly: typeof raw.freshOnly === "boolean" ? raw.freshOnly : DEFAULT_JOBS_FILTERS.freshOnly,
-    startupsOnly:
-      typeof raw.startupsOnly === "boolean" ? raw.startupsOnly : DEFAULT_JOBS_FILTERS.startupsOnly,
-    grad2026: typeof raw.grad2026 === "boolean" ? raw.grad2026 : DEFAULT_JOBS_FILTERS.grad2026,
-    grad2027: typeof raw.grad2027 === "boolean" ? raw.grad2027 : DEFAULT_JOBS_FILTERS.grad2027,
-    newGradOnly:
-      typeof raw.newGradOnly === "boolean" ? raw.newGradOnly : DEFAULT_JOBS_FILTERS.newGradOnly,
+    freshOnly: bool("freshOnly"),
+    startupsOnly: legacyStartupSort || bool("startupsOnly"),
+    grad2026: bool("grad2026"),
+    grad2027: bool("grad2027"),
+    newGradOnly: bool("newGradOnly"),
+    strongOnly: bool("strongOnly"),
+    noDealbreakers: bool("noDealbreakers"),
   };
 }
 

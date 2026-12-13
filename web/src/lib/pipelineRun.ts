@@ -99,7 +99,7 @@ export function stepLabel(step: string): string {
     research: "Researching contacts",
     outreach: "Drafting outreach",
     apply: "Resume analysis",
-    rewrite: "Path A rewrite",
+    rewrite: "Resume rewrite",
     documents: "Generating CV PDF",
     apply_assist: "Apply & interview prep",
   };

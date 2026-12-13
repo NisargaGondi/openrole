@@ -1,13 +1,12 @@
 import type { Job } from "@/lib/types";
 import { jobKanbanColumn, KANBAN_COLUMN_IDS } from "./kanban";
 
-export type JobSortKey = "newest" | "shortlist" | "company_tier" | "startups" | "eval_score";
-
-export type JobStatusFilter = "all" | string;
+export type JobSortKey = "newest" | "shortlist" | "company_tier" | "eval_score";
 
 export type JobListControls = {
   query: string;
-  status: JobStatusFilter;
+  /** Pipeline stages to show; empty = every stage. */
+  statuses: string[];
   sort: JobSortKey;
   /** Only roles mentioning / targeting these graduation years */
   gradYears: number[];
@@ -19,16 +18,19 @@ export type JobListControls = {
   freshOnly: boolean;
   /** Only Forbes 30 Under 30 and other startups on the scout target list. */
   startupsOnly: boolean;
+  /** Only roles Qualify scored at least this high. */
+  minEval: number | null;
+  /** Hide roles where Qualify found a dealbreaker. */
+  noDealbreakers: boolean;
 };
 
 export const FRESH_MAX_AGE_DAYS = 30;
 
 export const JOB_SORT_OPTIONS: { value: JobSortKey; label: string }[] = [
+  { value: "eval_score", label: "Qualify score" },
   { value: "newest", label: "Recently scouted" },
   { value: "shortlist", label: "Shortlist first" },
-  { value: "eval_score", label: "Evaluate score: high → low" },
-  { value: "company_tier", label: "Company: top → lesser-known" },
-  { value: "startups", label: "Startups only" },
+  { value: "company_tier", label: "Company tier" },
 ];
 
 const SHORTLIST_ORDER = { shortlist: 0, needs_evidence: 1, stretch: 2, ineligible: 3 };
@@ -37,7 +39,7 @@ function rank(job: Job) {
   return job.rank ?? {};
 }
 
-function evalScore(job: Job): number | null {
+export function evalScore(job: Job): number | null {
   const raw = job.evaluation?.score ?? job.evaluation?.machine_summary?.score;
   if (raw == null) return null;
   const n = Number(raw);
@@ -61,12 +63,19 @@ export function filterAndSortJobs(jobs: Job[], controls: JobListControls): Job[]
   const q = controls.query.trim().toLowerCase();
   let rows = jobs;
 
-  if (controls.status !== "all") {
-    if (KANBAN_COLUMN_IDS.has(controls.status)) {
-      rows = rows.filter((j) => jobKanbanColumn(j) === controls.status);
-    } else {
-      rows = rows.filter((j) => j.status === controls.status);
-    }
+  if (controls.statuses.length) {
+    const wanted = new Set(controls.statuses);
+    rows = rows.filter((j) =>
+      wanted.has(jobKanbanColumn(j)) || (!KANBAN_COLUMN_IDS.has(j.status) && wanted.has(j.status)),
+    );
+  }
+
+  if (controls.minEval != null) {
+    rows = rows.filter((j) => (evalScore(j) ?? -1) >= controls.minEval!);
+  }
+
+  if (controls.noDealbreakers) {
+    rows = rows.filter((j) => !evalDealbreakers(j).length);
   }
 
   if (controls.newGradOnly) {
@@ -92,7 +101,7 @@ export function filterAndSortJobs(jobs: Job[], controls: JobListControls): Job[]
     rows = rows.filter((j) => isFreshEnough(j));
   }
 
-  if (controls.startupsOnly || controls.sort === "startups") {
+  if (controls.startupsOnly) {
     rows = rows.filter((j) => rank(j).startup_target);
   }
 
@@ -127,7 +136,6 @@ export function filterAndSortJobs(jobs: Job[], controls: JobListControls): Job[]
       case "company_tier":
         return (rb.company_tier ?? 0) - (ra.company_tier ?? 0);
       case "newest":
-      case "startups":
       default:
         return ts(b.created_at) - ts(a.created_at);
     }

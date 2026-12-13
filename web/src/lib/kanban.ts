@@ -1,59 +1,59 @@
 import type { Job } from "@/lib/types";
 
-/** Shared pipeline stages — Analytics kanban columns and Jobs list filters. */
+/** Shared pipeline stages: Analytics board columns and Jobs list filters (sentence-case labels). */
 export const KANBAN_COLUMNS = [
   {
     id: "discovered",
     label: "Discovered",
-    hint: "Scouted — pipeline not run yet",
+    hint: "Found, not prepared yet",
     color: "#0b7ea8",
   },
   {
     id: "pipeline_complete",
-    label: "Pipeline complete",
-    hint: "Qualify / people / research done",
+    label: "Prepared",
+    hint: "Qualify, people and research done",
     color: "#6366f1",
   },
   {
     id: "applied",
     label: "Applied",
-    hint: "Application submitted",
+    hint: "Application sent",
     color: "#3b82f6",
   },
   {
     id: "networks_reached",
-    label: "Networks reached",
-    hint: "Networking emails sent",
+    label: "Reached out",
+    hint: "You messaged someone there",
     color: "#8b5cf6",
   },
   {
     id: "assessment",
-    label: "Assessment got",
+    label: "Assessment",
     hint: "Take-home or online test",
     color: "#06b6d4",
   },
   {
     id: "interview",
     label: "Interview",
-    hint: "Live conversations",
+    hint: "Interviews in progress",
     color: "#f97316",
   },
   {
     id: "rejected",
     label: "Rejected",
-    hint: "Closed out",
+    hint: "Not moving forward",
     color: "#ef4444",
   },
   {
     id: "job_offered",
-    label: "Job Offered",
+    label: "Offer",
     hint: "Offer in hand",
     color: "#22c55e",
   },
   {
     id: "archived",
     label: "Archived",
-    hint: "Parked for later — not deleted",
+    hint: "Parked for later, not deleted",
     color: "#94a3b8",
   },
 ] as const;
@@ -62,7 +62,7 @@ export type KanbanColumnId = (typeof KANBAN_COLUMNS)[number]["id"];
 
 export const KANBAN_COLUMN_IDS = new Set<string>(KANBAN_COLUMNS.map((c) => c.id));
 
-/** Jobs tab pipeline filter + row dropdown — same labels as Analytics. */
+/** Jobs tab pipeline filter and row dropdown: same labels as Analytics. */
 export const JOB_PIPELINE_FILTERS = KANBAN_COLUMNS.map((c) => ({
   value: c.id,
   label: c.label,

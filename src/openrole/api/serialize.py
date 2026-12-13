@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import html
+import re
 from typing import Any
 
 from openrole.db.models import Contact, Job, Outreach, JOB_STATUS_LABELS
@@ -46,19 +48,23 @@ def _slim_resume_analyses(analyses: Any) -> dict[str, dict[str, Any]] | None:
 
 
 def _slim_evaluation(evaluation: Any) -> dict[str, Any] | None:
+    """What the Jobs list reads from Qualify: the score, dealbreakers and the decision.
+
+    The list sorts dealbreakers last and names the first one on the score badge.
+    A score or dealbreakers that only exist in the machine summary count too, the
+    same fallback the web client applies to the full evaluation.
+    """
     if not isinstance(evaluation, dict) or not evaluation:
         return None
     summary = evaluation.get("machine_summary")
-    decision = summary.get("final_decision") if isinstance(summary, dict) else None
+    summary = summary if isinstance(summary, dict) else {}
+    score = evaluation.get("score")
+    if score is None:
+        score = summary.get("score")
+    decision = summary.get("final_decision")
     return {
-        "score": evaluation.get("score"),
-        "triage": evaluation.get("triage"),
-        "legitimacy_tier": evaluation.get("legitimacy_tier"),
-        "evaluated_at": evaluation.get("evaluated_at"),
-        "error": evaluation.get("error"),
-        "source": evaluation.get("source"),
-        # The Jobs list sorts dealbreakers last and shows them on the score badge.
-        "hard_stops": list(evaluation.get("hard_stops") or [])[:3],
+        "score": score,
+        "hard_stops": list(evaluation.get("hard_stops") or summary.get("hard_stops") or [])[:3],
         "machine_summary": {"final_decision": decision} if decision else None,
     }
 
@@ -69,7 +75,6 @@ def _slim_interview_prep(prep: Any) -> dict[str, Any] | None:
     return {
         "generated_at": prep.get("generated_at"),
         "markdown": bool(prep.get("markdown")),
-        "source": prep.get("source"),
     }
 
 
@@ -77,73 +82,68 @@ def _slim_followups(followups: Any) -> dict[str, Any] | None:
     if not isinstance(followups, dict) or not followups:
         return None
     items = followups.get("items") or []
-    return {
-        "item_count": len(items) if isinstance(items, list) else 0,
-        "seeded_at": followups.get("seeded_at"),
-        "source": followups.get("source"),
-    }
+    return {"item_count": len(items) if isinstance(items, list) else 0}
 
 
-def _slim_apply_resume(pack: Any) -> dict[str, Any] | None:
-    if not isinstance(pack, dict) or not pack:
-        return None
-    strongest = pack.get("strongest") if isinstance(pack.get("strongest"), dict) else {}
-    updated = pack.get("updated") if isinstance(pack.get("updated"), dict) else {}
-    return {
-        "generated_at": pack.get("generated_at"),
-        "file_stem": pack.get("file_stem"),
-        "template": pack.get("template"),
-        "strongest": {
-            "resume_label": strongest.get("resume_label"),
-            "match_score": strongest.get("match_score"),
-            "source": strongest.get("source"),
-        },
-        "updated": {
-            "match_score": updated.get("match_score"),
-            "pdf_path": updated.get("pdf_path"),
-            "html_path": updated.get("html_path"),
-            "download_name": updated.get("download_name"),
-            "keywords_applied": updated.get("keywords_applied") or [],
-        },
-        "deep_tailor": pack.get("deep_tailor"),
-    }
+# Rank signals the Jobs list sorts and filters on (web/src/lib/jobSort.ts) plus the
+# posted-age label. The full set is on GET /jobs/{id}.
+_LIST_RANK_KEYS = (
+    "age_days",
+    "date_unknown",
+    "comp_label",
+    "company_tier",
+    "grad_years",
+    "new_grad_friendly",
+    "startup_target",
+    "relevance",
+)
+# Visa notes are only a tooltip in the list; the full text is on GET /jobs/{id}.
+_LIST_VISA_NOTES_LIMIT = 200
+# The list's keyword search reads the start of the JD.
+_LIST_SNIPPET_LIMIT = 800
+_TAG_RE = re.compile(r"<[^>]+>")
 
 
-def _slim_documents(documents: Any) -> dict[str, Any] | None:
-    if not isinstance(documents, dict) or not documents:
-        return None
-    return {
-        "tailored_pdf_path": documents.get("tailored_pdf_path"),
-        "html_path": documents.get("html_path"),
-        "cover_letter_path": documents.get("cover_letter_path"),
-        "generated_at": documents.get("generated_at"),
-        "source": documents.get("source"),
-    }
+def _is_empty(value: Any) -> bool:
+    """None, False, "", [] and {}: the web client reads a missing key the same way."""
+    return value is None or value is False or (isinstance(value, (str, list, dict)) and not value)
 
 
-def _slim_liveness(liveness: Any) -> dict[str, Any] | None:
-    if not isinstance(liveness, dict) or not liveness:
-        return None
-    return {
-        "status": liveness.get("status"),
-        "checked_at": liveness.get("checked_at"),
-        "reason": liveness.get("reason"),
-        "error": liveness.get("error"),
-        "source": liveness.get("source"),
-    }
+def _without_empty(data: dict[str, Any] | None) -> dict[str, Any]:
+    return {key: value for key, value in (data or {}).items() if not _is_empty(value)}
 
 
-def _description_snippet(description: str | None, *, limit: int = 800) -> str | None:
+def _search_snippet(description: str | None, *, limit: int = _LIST_SNIPPET_LIMIT) -> str | None:
+    """Plain-text start of the JD for keyword search (markup would match searches)."""
     if not description:
         return None
-    text = description.strip()
-    if len(text) <= limit:
-        return text
-    return text[:limit]
+    text = description[: limit * 4]
+    if "<" in text:
+        text = _TAG_RE.sub(" ", text)
+    if "&" in text:
+        text = html.unescape(text)
+    text = " ".join(text.split())
+    return text[:limit] or None
+
+
+def _list_visa(job: Job) -> dict[str, Any]:
+    """Visa flags for the list. Only unknowns are dropped: False is meaningful here."""
+    visa = {
+        key: value
+        for key, value in visa_summary_for_job(job).items()
+        if value is not None and key != "visa_confidence"
+    }
+    notes = visa.get("visa_notes")
+    if isinstance(notes, str) and len(notes) > _LIST_VISA_NOTES_LIMIT:
+        cut = notes[:_LIST_VISA_NOTES_LIMIT].rsplit(" ", 1)[0]
+        visa["visa_notes"] = cut.rstrip(" ,;:.") + "…"
+    return visa
 
 
 def job_to_dict(job: Job, *, list_view: bool = False) -> dict[str, Any]:
-    """Serialize a job. list_view=True omits heavy JD/report blobs for /api/jobs."""
+    """Serialize a job. list_view=True returns the slim list card (see job_to_list_dict)."""
+    if list_view:
+        return job_to_list_dict(job)
     raw = job.raw_payload or {}
     scout = raw.get("scout") or {}
     resume_report = best_resume_report(job.raw_payload)
@@ -166,7 +166,7 @@ def job_to_dict(job: Job, *, list_view: bool = False) -> dict[str, Any]:
     application_draft = (
         raw.get("application_draft") if isinstance(raw.get("application_draft"), dict) else None
     )
-    if application_draft and not list_view:
+    if application_draft:
         from openrole.agents.app_assistant import job_locations, reviewable_application_draft
 
         application_draft = reviewable_application_draft(application_draft, locations=job_locations(job))
@@ -211,39 +211,6 @@ def job_to_dict(job: Job, *, list_view: bool = False) -> dict[str, Any]:
         ),
         "rank": job_rank_signals(job),
     }
-
-    if list_view:
-        slim_report = None
-        if resume_report:
-            slim_report = {
-                "match_score": resume_report.get("match_score"),
-                "resume_label": resume_report.get("resume_label"),
-            }
-        base.update(
-            {
-                # Truncated for keyword search — full HTML only on detail
-                "description": _description_snippet(job.description),
-                "shortlist_status": list_shortlist_status(job, raw),
-                "resume_report": slim_report,
-                "resume_analyses": _slim_resume_analyses(resume_analyses),
-                "liveness": _slim_liveness(liveness),
-                "evaluation": _slim_evaluation(evaluation),
-                "interview_prep": _slim_interview_prep(interview_prep),
-                "followups": _slim_followups(followups),
-                "documents": _slim_documents(documents),
-                "apply_resume": _slim_apply_resume(apply_resume),
-                "application_form": (
-                    {
-                        "scraped_at": application_form.get("scraped_at"),
-                        "question_count": len(application_form.get("questions") or []),
-                    }
-                    if isinstance(application_form, dict) and application_form
-                    else None
-                ),
-                "application_draft": bool(application_draft) or None,
-            }
-        )
-        return base
 
     from openrole.agents.shortlist import assess_shortlist
     from openrole.api.pipeline_retry import retry_options
@@ -337,8 +304,59 @@ def list_shortlist_status(job: Job, raw: dict[str, Any]) -> str:
 
 
 def job_to_list_dict(job: Job) -> dict[str, Any]:
-    """Lightweight job card for GET /api/jobs (Jobs + Signal lists)."""
-    return job_to_dict(job, list_view=True)
+    """Job card for GET /api/jobs: only what the list views read.
+
+    Readers: the Jobs list (rows, search, filters, sort), Signal's role picker and
+    header, the Analytics board and the search palette. Everything else (full JD,
+    reports, drafts, fit reasons, liveness, documents) is on GET /jobs/{id}.
+    Optional fields are left out when empty; the web client reads a missing key
+    like null. At ~1,700 roles the full card was 5.8 MB.
+    """
+    raw = job.raw_payload or {}
+    scout = raw.get("scout") if isinstance(raw.get("scout"), dict) else {}
+    company = job.company
+    rank = job_rank_signals(job)
+    ats = raw.get("ats") if isinstance(raw.get("ats"), dict) else {}
+    draft = raw.get("application_draft")
+    card: dict[str, Any] = {
+        "id": job.id,
+        "title": job.title,
+        "company": company.name if company else None,
+        "company_domain": company.domain if company else None,
+        "locations": job.locations or [],
+        "status": job.status.value,
+        "status_label": JOB_STATUS_LABELS.get(job.status.value, job.status.value),
+        "created_at": iso_utc(job.created_at),
+        "posted_at": iso_utc(job.posted_at),
+        "source_url": job.source_url,
+        "scout_score": scout.get("relevance_score"),
+        "resume_score": best_resume_report(raw).get("match_score"),
+        "shortlist_status": list_shortlist_status(job, raw),
+        "description": _search_snippet(job.description),
+        "visa": _list_visa(job),
+        "rank": {key: rank[key] for key in _LIST_RANK_KEYS if not _is_empty(rank.get(key))},
+    }
+    # The row link takes the first usable of ats.apply_url, apply_url, source_url, so a
+    # copy of the next URL in that order picks the same link and can be left out.
+    ats_url = ats.get("apply_url") if ats.get("apply_url") != job.apply_url else None
+    apply_url = job.apply_url
+    if apply_url == job.source_url and not ats.get("apply_url"):
+        apply_url = None
+    evaluation = _without_empty(_slim_evaluation(raw.get("evaluation")))
+    if evaluation.get("hard_stops"):
+        # The list counts dealbreakers and names the first one.
+        evaluation["hard_stops"] = evaluation["hard_stops"][:1]
+    optional = {
+        "apply_url": apply_url,
+        "ats": {"apply_url": ats_url} if ats_url else None,
+        "evaluation": evaluation,
+        "resume_analyses": _slim_resume_analyses(raw.get("resume_analyses")),
+        "interview_prep": _without_empty(_slim_interview_prep(raw.get("interview_prep"))),
+        "followups": _slim_followups(raw.get("followups")),
+        "application_draft": isinstance(draft, dict) and bool(draft),
+    }
+    card.update(_without_empty(optional))
+    return card
 
 
 def contact_to_dict(

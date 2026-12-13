@@ -2,6 +2,7 @@
 
 import type { ReactNode } from "react";
 import { SplitGroup, SplitHandle, SplitPanel } from "@/components/signal/SplitLayout";
+import { PageHeader } from "@/components/signal/ui";
 import { useNarrow } from "@/lib/useNarrow";
 import { cn } from "@/lib/utils";
 
@@ -13,10 +14,12 @@ type Props = {
   className?: string;
   /** Storage prefix for resize persistence on this page. */
   resizeKey?: string;
+  /** Optional controls on the right of the page title. */
+  actions?: ReactNode;
 };
 
 /** Two-column page layout that fills the viewport below the nav. Stacks on narrow screens. */
-export function PageShell({ title, subtitle, main, sidebar, className, resizeKey }: Props) {
+export function PageShell({ title, subtitle, main, sidebar, className, resizeKey, actions }: Props) {
   const key = resizeKey ?? title.toLowerCase().replace(/\s+/g, "-");
   const narrow = useNarrow();
 
@@ -34,10 +37,7 @@ export function PageShell({ title, subtitle, main, sidebar, className, resizeKey
               narrow ? "pb-1" : "pr-1",
             )}
           >
-            <header className="glass-float shrink-0 rounded-2xl px-3 py-2.5">
-              <h1 className="text-xl font-semibold text-heading">{title}</h1>
-              {subtitle ? <p className="text-sm text-slate-500">{subtitle}</p> : null}
-            </header>
+            <PageHeader title={title} subtitle={subtitle} actions={actions} />
             <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden">{main}</div>
           </div>
         </SplitPanel>

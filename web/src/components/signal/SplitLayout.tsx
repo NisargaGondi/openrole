@@ -1,6 +1,6 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useSyncExternalStore, type ReactNode } from "react";
 import {
   Group,
   Panel,
@@ -9,6 +9,10 @@ import {
   type LayoutStorage,
 } from "react-resizable-panels";
 import { cn } from "@/lib/utils";
+
+const subscribeToMount = () => () => {};
+const clientReady = () => true;
+const serverReady = () => false;
 
 type Orientation = "horizontal" | "vertical";
 
@@ -65,6 +69,10 @@ export function SplitGroup({
     storage: layoutStorage,
   });
 
+  // Saved panel widths are browser-specific. Mount the group after hydration.
+  const mounted = useSyncExternalStore(subscribeToMount, clientReady, serverReady);
+  if (!mounted) return <div aria-busy="true" className={cn("h-full min-h-0 w-full", className)} />;
+
   return (
     <Group
       id={id}
@@ -109,12 +117,13 @@ export function SplitPanel({
   );
 }
 
-/** Bare separator — custom children break hit-targets in v4. */
+/** Bare separator (custom children break hit-targets in v4). Quiet at rest; tints on hover, keyboard focus and drag. */
 export function SplitHandle({ className }: { className?: string }) {
   return (
     <Separator
       className={cn(
-        "bg-indigo-300/30 transition-colors hover:bg-indigo-500/50 data-[separator][data-active]:bg-indigo-500",
+        "bg-slate-400/15 outline-none transition-colors dark:bg-white/[0.06]",
+        "data-[separator=hover]:bg-sky-500/40 data-[separator=focus]:bg-sky-500/50 data-[separator=active]:bg-sky-500/70",
         className,
       )}
     />

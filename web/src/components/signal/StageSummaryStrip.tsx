@@ -1,10 +1,11 @@
 "use client";
 
 import Link from "next/link";
-import { ArrowRight, CheckCircle2, Circle } from "lucide-react";
+import { CheckCircle2, Circle } from "lucide-react";
 import { StageRunButton, type RunnableStage } from "@/components/signal/StageRunButton";
 import { ResumeAnalyzeButton } from "@/components/signal/ResumeAnalyzeButton";
-import type { JobDetail } from "@/lib/types";
+import { Badge } from "@/components/signal/ui";
+import type { Job, JobDetail } from "@/lib/types";
 import { jobsHref, type JobArtifactKey } from "@/lib/jobArtifacts";
 import { cn } from "@/lib/utils";
 
@@ -18,50 +19,69 @@ const STEP_TO_ARTIFACT: Record<string, JobArtifactKey> = {
   role: "role",
 };
 
+const LIVENESS: Record<string, string> = {
+  active: "Posting live",
+  expired: "Posting closed",
+  uncertain: "Status unclear",
+};
+
+function qualifyScore(job: Job): number | null {
+  const score = job.evaluation?.score ?? job.evaluation?.machine_summary?.score;
+  return typeof score === "number" ? score : null;
+}
+
+function scoreTone(score: number) {
+  return score >= 4 ? "success" : score >= 3.5 ? "warn" : "neutral";
+}
+
+function formatScore(score: number) {
+  return Number.isInteger(score) ? String(score) : score.toFixed(1);
+}
+
 function summaryForStep(step: string, detail: JobDetail): string {
   const job = detail.job;
   const researched = detail.contacts.filter((c) => c.has_research).length;
   switch (step) {
     case "qualify": {
-      const score = job.evaluation?.score ?? job.evaluation?.machine_summary?.score;
-      const live = job.liveness?.status ?? "—";
-      return score != null ? `Score ${score}/5 · Liveness ${live}` : `Not qualified yet · Liveness ${live}`;
+      const score = qualifyScore(job);
+      const live = job.liveness?.status ? LIVENESS[job.liveness.status] : undefined;
+      // The score itself is shown as a badge next to the label.
+      if (score != null) return live ?? `Scored ${formatScore(score)} of 5`;
+      return ["Not scored yet", live].filter(Boolean).join(" · ");
     }
     case "people":
       return detail.contacts.length
-        ? `${detail.contacts.length} contacts · ${researched} researched`
-        : "No contacts yet — run Find people";
+        ? `${detail.contacts.length} ${detail.contacts.length === 1 ? "contact" : "contacts"} · ${researched} researched`
+        : "No contacts yet";
     case "research":
-      return detail.contacts.length
-        ? `${researched}/${detail.contacts.length} researched`
-        : "Run People first";
+      return detail.contacts.length ? `${researched} of ${detail.contacts.length} researched` : "Find people first";
     case "outreach":
       return detail.draft_count
-        ? `${detail.draft_count} outreach drafts`
-        : "No drafts yet — run Draft email + LinkedIn";
+        ? `${detail.draft_count} ${detail.draft_count === 1 ? "draft" : "drafts"}`
+        : "No drafts yet";
     case "apply": {
       const hasResume = Boolean(job.resume_score != null || job.resume_report || job.resume_analyses);
       const hasPdf = Boolean(job.documents?.tailored_pdf_path || job.documents?.html_path);
-      if (hasResume && hasPdf) return `Resume scored · CV PDF ready`;
-      if (hasResume) return `Resume scored · CV PDF pending`;
-      return "Resume analysis not run yet";
+      if (hasResume && hasPdf) return "Resume scored · CV ready";
+      if (hasResume) return "Resume scored · CV not generated";
+      return "Not analyzed yet";
     }
     case "apply_assist": {
       const draft = Boolean(job.application_draft);
       const prep = Boolean(job.interview_prep?.generated_at || job.interview_prep?.markdown);
       const fu = Boolean(job.followups?.items?.length);
       return [
-        draft ? "Form answers drafted" : "Form draft pending",
-        prep ? "Interview prep ready" : "Interview prep pending",
-        fu ? "Follow-ups drafted" : null,
+        draft ? "Answers drafted" : "No answers yet",
+        prep ? "Prep ready" : null,
+        fu ? "Follow-ups ready" : null,
       ]
         .filter(Boolean)
         .join(" · ");
     }
     case "role":
-      return job.description ? "JD loaded" : "No description";
+      return job.description ? "Description loaded" : "No description";
     default:
-      return "Open Jobs for full artifacts";
+      return "Open Jobs for details";
   }
 }
 
@@ -70,8 +90,8 @@ const SUMMARY_ROWS: { step: RunnableStage; label: string; doneKey: string }[] = 
   { step: "people", label: "People", doneKey: "people" },
   { step: "research", label: "Research", doneKey: "research" },
   { step: "outreach", label: "Outreach", doneKey: "outreach" },
-  { step: "apply", label: "Resume / CV", doneKey: "apply" },
-  { step: "apply_assist", label: "Apply / Prep", doneKey: "apply_assist" },
+  { step: "apply", label: "Resume", doneKey: "apply" },
+  { step: "apply_assist", label: "Apply", doneKey: "apply_assist" },
 ];
 
 type Props = {
@@ -86,52 +106,68 @@ export function StageSummaryStrip({ detail, activeStep, onStepClick, onRefresh, 
   const artifact = STEP_TO_ARTIFACT[activeStep] ?? "people";
   const href = jobsHref(detail.job.id, artifact);
   const job = detail.job;
+  const score = qualifyScore(job);
 
   return (
-    <div className="flex min-h-0 flex-col border-t glass-divider bg-white/15 px-4 py-3 dark:bg-white/5">
-      <div className="mb-2 flex items-center justify-between gap-2">
-        <div>
-          <p className="text-xs font-bold uppercase tracking-wide text-indigo-600">Stage summaries</p>
-          <p className="text-[11px] text-slate-500">
-            Full contacts, drafts, reports, and PDFs live in Jobs. Run or re-run any stage here.
-          </p>
+    <div className="@container flex min-h-0 shrink-0 flex-col border-t border-slate-200/60 px-4 py-3 dark:border-white/[0.07]">
+      <div className="mb-2.5 flex items-center justify-between gap-3">
+        <div className="min-w-0">
+          <h3 className="text-sm font-semibold text-heading">Stage summaries</h3>
+          <p className="truncate text-xs text-muted">Run any stage here. Full results open in Jobs.</p>
         </div>
         <Link
           href={href}
-          className="inline-flex shrink-0 items-center gap-1 rounded-full bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white shadow-sm hover:bg-indigo-500"
+          className={cn(
+            "inline-flex h-7 shrink-0 items-center rounded-lg border px-2.5 text-[11px] font-semibold outline-none transition",
+            "border-slate-200/80 bg-white/60 text-slate-700 hover:border-slate-300 hover:bg-white/90",
+            "dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-200 dark:hover:border-white/20 dark:hover:bg-white/[0.08]",
+            "focus-visible:ring-2 focus-visible:ring-sky-500/40",
+          )}
         >
-          Open in Jobs <ArrowRight className="h-3.5 w-3.5" />
+          Open in Jobs
         </Link>
       </div>
 
-      <div className="grid gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
+      <div className="grid grid-cols-1 gap-2 @md:grid-cols-2 @lg:grid-cols-3">
         {SUMMARY_ROWS.map(({ step, label, doneKey }) => {
           const done = detail.pipeline?.[doneKey] === "done";
           const active = activeStep === step;
+          const summary = summaryForStep(step, detail);
           return (
             <div
               key={step}
               className={cn(
-                "flex items-start gap-2 rounded-xl px-2.5 py-2 text-left transition",
+                "flex min-w-0 items-center gap-2 rounded-xl border py-1.5 pl-2.5 pr-1.5 transition-colors",
                 active
-                  ? "bg-indigo-50 ring-1 ring-indigo-200 dark:bg-indigo-950/40 dark:ring-indigo-500/30"
-                  : "hover:bg-white/40 dark:hover:bg-white/5",
+                  ? "border-sky-500/30 bg-sky-500/[0.08] dark:border-sky-400/30 dark:bg-sky-400/10"
+                  : "border-slate-200/60 bg-white/40 hover:bg-white/70 dark:border-white/[0.06] dark:bg-white/[0.02] dark:hover:bg-white/[0.05]",
               )}
             >
               <button
                 type="button"
+                aria-current={active ? "step" : undefined}
                 onClick={() => onStepClick?.(step)}
-                className="flex min-w-0 flex-1 items-start gap-2 text-left"
+                className="flex min-w-0 flex-1 items-center gap-2 rounded-lg text-left outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40"
               >
                 {done ? (
-                  <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                  <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden />
                 ) : (
-                  <Circle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-300" />
+                  <Circle className="h-4 w-4 shrink-0 text-slate-300 dark:text-slate-600" aria-hidden />
                 )}
-                <div className="min-w-0 flex-1">
-                  <p className="text-[11px] font-bold text-slate-800 dark:text-slate-100">{label}</p>
-                  <p className="truncate text-[10px] text-slate-500">{summaryForStep(step, detail)}</p>
-                </div>
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-center gap-1.5">
+                    <span className="truncate text-xs font-semibold text-heading">{label}</span>
+                    <span className="sr-only">{done ? "(done)" : "(not done)"}</span>
+                    {step === "qualify" && score != null ? (
+                      <Badge tone={scoreTone(score)} title={`Score ${formatScore(score)} of 5`} className="h-4 px-1.5 tabular-nums">
+                        {formatScore(score)}
+                      </Badge>
+                    ) : null}
+                  </span>
+                  <span className="block truncate text-[11px] text-muted" title={summary}>
+                    {summary}
+                  </span>
+                </span>
               </button>
               {step === "apply" ? (
                 <ResumeAnalyzeButton
@@ -161,13 +197,6 @@ export function StageSummaryStrip({ detail, activeStep, onStepClick, onRefresh, 
           );
         })}
       </div>
-
-      <p className="mt-2 truncate text-[11px] text-slate-500">
-        Active:{" "}
-        <span className="font-semibold text-slate-700 dark:text-slate-200">
-          {summaryForStep(activeStep, detail)}
-        </span>
-      </p>
     </div>
   );
 }

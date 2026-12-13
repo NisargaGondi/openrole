@@ -23,7 +23,7 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" className={`${geistSans.variable} ${geistMono.variable} h-full`} suppressHydrationWarning>
+    <html lang="en" className={`${geistSans.variable} ${geistMono.variable} h-full [color-scheme:light] dark:[color-scheme:dark]`} suppressHydrationWarning>
       <head>
         <script
           dangerouslySetInnerHTML={{
@@ -31,7 +31,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           }}
         />
       </head>
-      <body className="min-h-full font-sans antialiased text-slate-900 dark:text-slate-100">
+      {/* bg-fixed: the page gradient stays put instead of repeating (with a seam) every screen height on long pages. */}
+      <body className="min-h-full bg-fixed font-sans antialiased text-slate-900 dark:text-slate-100">
         <ThemeProvider>
           <PipelineRunProvider>
             <TopNav />

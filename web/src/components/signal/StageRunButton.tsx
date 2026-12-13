@@ -1,8 +1,9 @@
 "use client";
 
 import type { MouseEvent } from "react";
-import { Loader2, Play, RefreshCw } from "lucide-react";
+import { Loader2, Play, RotateCw } from "lucide-react";
 import { usePipelineRun } from "@/components/signal/PipelineRunProvider";
+import { Button } from "@/components/signal/ui";
 import { api } from "@/lib/api";
 import type { StageRunKey } from "@/lib/jobArtifacts";
 import { pipelineOptsForStep, streamPipeline } from "@/lib/pipelineStream";
@@ -28,22 +29,48 @@ export function isRunnableStage(step: string): step is RunnableStage {
 export function runLabelForStage(step: RunnableStage, done: boolean): string {
   switch (step) {
     case "qualify":
-      return done ? "Re-evaluate" : "Evaluate";
+      return done ? "Qualify again" : "Qualify";
     case "people":
-      return done ? "Re-find people" : "Find people";
+      return done ? "Find people again" : "Find people";
     case "research":
-      return done ? "Re-research" : "Research";
+      return done ? "Research again" : "Research";
     case "outreach":
-      return done ? "Re-draft" : "Draft outreach";
+      return done ? "Redraft outreach" : "Draft outreach";
     case "apply":
-      return done ? "Re-analyze" : "Analyze resume";
+      return done ? "Analyze resume again" : "Analyze resume";
     case "documents":
       return done ? "Regenerate CV" : "Generate CV";
     case "apply_assist":
-      return done ? "Re-run prep" : "Run apply prep";
+      return done ? "Prepare application again" : "Prepare application";
     default:
-      return done ? "Re-run" : "Run";
+      return done ? "Run again" : "Run";
   }
+}
+
+/** Activity-log line when a stage starts. */
+function startMessage(step: RunnableStage): string {
+  switch (step) {
+    case "qualify":
+      return "Qualifying this role…";
+    case "people":
+      return "Finding people…";
+    case "research":
+      return "Researching contacts…";
+    case "outreach":
+      return "Drafting outreach…";
+    case "apply":
+      return "Analyzing your resume…";
+    case "documents":
+      return "Generating a tailored CV…";
+    case "apply_assist":
+      return "Preparing the application…";
+    default:
+      return "Starting…";
+  }
+}
+
+function count(n: number, one: string, many: string) {
+  return `${n} ${n === 1 ? one : many}`;
 }
 
 type Props = {
@@ -98,7 +125,9 @@ export function StageRunButton({
       company: company ?? undefined,
       role: role ?? undefined,
     });
-    onLog(`Starting ${label.toLowerCase()}…`);
+    onLog(startMessage(step));
+    // SSE errors are logged as they arrive; don't log them a second time from the catch below.
+    let streamErrorLogged = false;
 
     try {
       if (SSE_STEPS.has(step)) {
@@ -112,10 +141,10 @@ export function StageRunButton({
           if (step === "apply") {
             onLog(
               !labels
-                ? "Analyzing default resumes (ML / SDE / AISec)…"
+                ? "Using your default resumes."
                 : labels[0] === "__all__"
-                  ? "Analyzing all resumes…"
-                  : `Analyzing: ${labels.join(", ")}…`,
+                  ? "Using all of your resumes."
+                  : `Using ${labels.join(", ")}.`,
             );
           }
           const opts = {
@@ -139,6 +168,7 @@ export function StageRunButton({
             }
             if (ev.type === "error") {
               onLog(ev.message);
+              streamErrorLogged = true;
               close();
               reject(new Error(ev.message));
             }
@@ -152,99 +182,87 @@ export function StageRunButton({
           use_browser: preferBrowser ? true : undefined,
         });
         if (result.error) {
-          onLog(`Evaluate failed: ${result.error}`);
+          onLog(`Qualify failed: ${result.error}`);
         } else {
           const s = result.score ?? result.machine_summary?.score;
           const d = result.machine_summary?.final_decision ?? result.triage;
           onLog(
             s != null
-              ? `Qualified: ${s}/5 · ${d ?? "done"}`
-              : `Qualified · ${d ?? "evaluation saved"}`,
+              ? `Qualified: ${s} of 5${d ? ` · ${d}` : ""}`
+              : `Qualified${d ? ` · ${d}` : ". Evaluation saved."}`,
           );
         }
       } else if (step === "documents") {
         await api.tailorPdf(jobId);
         onLog("Tailored CV ready");
       } else if (step === "apply_assist") {
-        onLog("Scraping live ATS application form…");
+        onLog("Reading the application form…");
         const scraped = await api.applyAssistScrapeForm(jobId, { headless: true });
         const questions = scraped.questions || [];
         if (!questions.length) {
           onLog(
-            "No form questions found — Apply stays pending. Open Application in Jobs: Scrape ATS form, then Draft.",
+            "No form questions found, so Apply stays pending. Open the application in Jobs to read the form and draft answers.",
           );
         } else {
-          onLog(`Scraped ${questions.length} question(s) — drafting answers…`);
+          onLog(`Found ${count(questions.length, "question", "questions")}. Drafting answers…`);
           await api.applyAssistDraft(jobId, questions);
-          onLog(`Drafted ${questions.length} answer(s) from live form`);
+          onLog(`Drafted ${count(questions.length, "answer", "answers")} from the form`);
         }
-        onLog("Generating interview prep…");
+        onLog("Writing interview prep…");
         const prep = await api.interviewPrep(jobId);
-        onLog(
-          `Interview prep ready · ${prep.likely_questions?.length ?? 0} questions`,
-        );
-        onLog("Seeding follow-up cadence…");
+        onLog(`Interview prep ready with ${count(prep.likely_questions?.length ?? 0, "question", "questions")}`);
+        onLog("Scheduling follow-ups…");
         const fu = await api.seedFollowups(jobId, { force: false });
         const n = fu.followups?.items?.length ?? 0;
         onLog(
           fu.seeded === false
-            ? `Follow-ups already present (${n})`
-            : `Seeded ${n} follow-up draft(s)`,
+            ? `${count(n, "follow-up", "follow-ups")} already scheduled`
+            : `${count(n, "follow-up draft", "follow-up drafts")} scheduled`,
         );
         if (!questions.length) {
-          onLog("Apply stage incomplete until form answers are drafted.");
+          onLog("Apply stays pending until the form answers are drafted.");
         }
       }
       onRefresh();
     } catch (err) {
-      onLog(String(err));
+      if (!streamErrorLogged) onLog(err instanceof Error ? err.message : String(err));
     } finally {
       finishRun(jobId);
     }
   };
 
+  const icon = busy ? (
+    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+  ) : done ? (
+    <RotateCw className="h-3.5 w-3.5" />
+  ) : (
+    <Play className="h-3 w-3 fill-current" />
+  );
+
   if (compact) {
     return (
       <button
         type="button"
-        title={label}
-        aria-label={label}
+        title={busy ? "Running…" : label}
+        aria-label={busy ? `${label} (running)` : label}
         disabled={anyRunning}
         onClick={run}
         className={cn(
-          "inline-flex h-5 w-5 items-center justify-center rounded-full border border-indigo-200 bg-white text-indigo-600 transition hover:bg-indigo-50 disabled:opacity-50 dark:border-indigo-500/40 dark:bg-slate-900",
+          "inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border outline-none transition",
+          "border-slate-200/80 bg-white/70 text-sky-700 hover:border-sky-300 hover:bg-sky-50",
+          "dark:border-white/10 dark:bg-white/[0.04] dark:text-sky-300 dark:hover:border-sky-400/40 dark:hover:bg-sky-500/10",
+          "focus-visible:ring-2 focus-visible:ring-sky-500/40 disabled:cursor-not-allowed disabled:opacity-50",
           className,
         )}
       >
-        {busy ? (
-          <Loader2 className="h-3 w-3 animate-spin" />
-        ) : done ? (
-          <RefreshCw className="h-2.5 w-2.5" />
-        ) : (
-          <Play className="h-2.5 w-2.5 fill-current" />
-        )}
+        {icon}
       </button>
     );
   }
 
   return (
-    <button
-      type="button"
-      disabled={anyRunning}
-      onClick={run}
-      className={cn(
-        "inline-flex shrink-0 items-center gap-1 rounded-full bg-indigo-600 px-2.5 py-1 text-[10px] font-bold text-white shadow-sm hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-60",
-        className,
-      )}
-    >
-      {busy ? (
-        <Loader2 className="h-3 w-3 animate-spin" />
-      ) : done ? (
-        <RefreshCw className="h-3 w-3" />
-      ) : (
-        <Play className="h-3 w-3 fill-current" />
-      )}
+    <Button variant="subtle" size="sm" disabled={anyRunning} onClick={run} icon={icon} className={className}>
       {busy ? "Running…" : label}
-    </button>
+    </Button>
   );
 }

@@ -30,21 +30,41 @@ export const JOB_ARTIFACTS: {
   label: string;
   description: string;
 }[] = [
-  { key: "role", label: "Role description", description: "Full JD text from scout/ingest" },
-  { key: "qualify", label: "Qualify report", description: "Liveness, fit score, A–G report" },
+  {
+    key: "role",
+    label: "Role description",
+    description: "Responsibilities and requirements from the posting",
+  },
+  {
+    key: "qualify",
+    label: "Qualify report",
+    description: "How the role fits your background and which requirements to check",
+  },
   {
     key: "people",
-    label: "People / Network",
-    description: "Contacts, research hooks, emails + outreach drafts",
+    label: "People and outreach",
+    description: "Contacts at this company, research notes, and draft messages",
   },
   {
     key: "resume",
     label: "Resume analysis",
-    description: "Match scores, gaps, and tailored CV PDF",
+    description: "How your resumes match, the gaps, and a tailored CV",
   },
-  { key: "application", label: "Application draft", description: "Knock-outs + drafted answers" },
-  { key: "interview", label: "Interview prep", description: "Likely Qs, STAR mapping, gaps" },
-  { key: "followups", label: "Follow-ups", description: "Cadence drafts (never auto-sent)" },
+  {
+    key: "application",
+    label: "Application draft",
+    description: "Review the application questions and your draft answers",
+  },
+  {
+    key: "interview",
+    label: "Interview prep",
+    description: "Practice questions and examples from your experience",
+  },
+  {
+    key: "followups",
+    label: "Follow-ups",
+    description: "Scheduled follow-ups and messages ready to review",
+  },
 ];
 
 export const DEFAULT_JOB_ARTIFACT: JobArtifactKey = "role";

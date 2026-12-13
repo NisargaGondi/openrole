@@ -1,6 +1,7 @@
 "use client";
 
 import { ExternalLink, Play, XCircle } from "lucide-react";
+import { Button } from "@/components/signal/ui";
 import type { Job, PipelineState } from "@/lib/types";
 import { CompanyLogo } from "@/components/signal/CompanyLogo";
 import { VisaTags } from "@/components/signal/VisaTags";
@@ -34,7 +35,7 @@ export function JobHeaderCard({ job, pipeline, onRefresh, onLog, compact = false
   const scoutScore = job.scout_score;
   const resumeScore = job.resume_score;
   const displayScore = resumeScore ?? scoutScore;
-  const loc = job.locations?.[0] ?? null;
+  const loc = job.locations?.join(" · ");
 
   const remaining = remainingPipelineOpts(pipeline, true);
   const remainingLabel = describeRemainingSteps(pipeline, true);
@@ -78,7 +79,7 @@ export function JobHeaderCard({ job, pipeline, onRefresh, onLog, compact = false
     if (!canStream) {
       if (applyAssistOnly) {
         onLog?.(
-          "People/outreach/resume are done — finish Apply (form draft) from the Apply stage or Jobs → Application.",
+          "People, outreach and resume are done. Finish the application draft from Apply or the Application view in Jobs.",
         );
         return;
       }
@@ -91,7 +92,7 @@ export function JobHeaderCard({ job, pipeline, onRefresh, onLog, compact = false
       company: job.company ?? undefined,
       role: job.title ?? undefined,
     });
-    onLog?.(`Starting pipeline: ${remainingLabel}…`);
+    onLog?.(`Starting: ${remainingLabel}`);
     const close = streamPipeline(job.id, remaining, (ev) => {
       if (ev.type === "log" || ev.type === "start") onLog?.(ev.message);
       if (ev.type === "cancelling") onLog?.(ev.message);
@@ -118,7 +119,7 @@ export function JobHeaderCard({ job, pipeline, onRefresh, onLog, compact = false
   const cancelPipeline = () => {
     requestCancel(job.id).then((ok) => {
       if (ok) onLog?.("Cancel requested. Stopping after the current step…");
-      else onLog?.("Cancel failed — pipeline still running. Try again or check the API.");
+      else onLog?.("Couldn't cancel. The run is still going, so try again.");
     });
   };
 
@@ -130,13 +131,16 @@ export function JobHeaderCard({ job, pipeline, onRefresh, onLog, compact = false
         <div className="flex min-w-0 items-start gap-3">
           <CompanyLogo domain={job.company_domain} company={job.company} size={compact ? 40 : 48} />
           <div className="min-w-0">
-            <h1 className="truncate text-lg font-semibold text-heading md:text-xl">
+            <h1
+              className="text-lg leading-snug [overflow-wrap:anywhere] font-semibold text-heading md:text-xl"
+              title={[job.title, job.company].filter(Boolean).join(" · ")}
+            >
               {job.title}
               {job.company ? (
                 <span className="font-medium text-muted"> · {job.company}</span>
               ) : null}
             </h1>
-            <p className="mt-0.5 truncate text-sm text-muted">
+            <p className="mt-0.5 [overflow-wrap:anywhere] text-sm text-muted" title={job.locations?.join("; ") || undefined}>
               {[loc, job.status_label].filter(Boolean).join(" · ")}
             </p>
             <div className="mt-2 flex flex-wrap items-center gap-2">
@@ -151,29 +155,30 @@ export function JobHeaderCard({ job, pipeline, onRefresh, onLog, compact = false
               href={job.source_url}
               target="_blank"
               rel="noreferrer"
-              className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:border-sky-200 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-200"
+              className="inline-flex h-8 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200/80 bg-white/60 px-3 text-xs font-semibold text-slate-700 outline-none transition hover:border-slate-300 hover:bg-white/90 hover:text-slate-900 dark:hover:text-white focus-visible:ring-2 focus-visible:ring-sky-500/40 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-200 dark:hover:border-white/20 dark:hover:bg-white/[0.08]"
             >
-              View job <ExternalLink className="h-3.5 w-3.5" />
+              <ExternalLink className="h-3.5 w-3.5" aria-hidden /> View posting
             </a>
           ) : null}
           {running ? (
-            <button
-              type="button"
+            <Button
+              variant="danger"
               onClick={cancelPipeline}
-              disabled={cancelling}
-              className="inline-flex items-center gap-1.5 rounded-full border border-red-200 bg-red-50 px-3 py-1.5 text-sm font-semibold text-red-600 disabled:opacity-70"
+              loading={cancelling}
+              icon={<XCircle className="h-3.5 w-3.5" aria-hidden />}
             >
-              <XCircle className="h-4 w-4" /> {cancelling ? "Cancelling…" : "Cancel"}
-            </button>
+              {cancelling ? "Cancelling…" : "Cancel"}
+            </Button>
           ) : (
-            <button
-              type="button"
+            <Button
+              variant="primary"
               onClick={retryId ? retryPreparation : runFullPipeline}
               disabled={!retryId && (allComplete || qualifyOnly)}
-              className="btn-primary inline-flex items-center gap-1.5 text-sm disabled:cursor-not-allowed disabled:opacity-60"
+              icon={<Play className="h-3.5 w-3.5 fill-current" aria-hidden />}
+              title={!retryId && qualifyOnly ? "Qualify this role first" : undefined}
             >
-              <Play className="h-4 w-4 fill-current" /> {retryId ? "Retry preparation" : runButtonLabel}
-            </button>
+              {retryId ? "Retry preparation" : runButtonLabel}
+            </Button>
           )}
         </div>
       </div>
@@ -183,8 +188,8 @@ export function JobHeaderCard({ job, pipeline, onRefresh, onLog, compact = false
           <div className="flex flex-wrap items-baseline gap-4">
             {resumeScore != null ? (
               <div className="flex items-baseline gap-1.5">
-                <span className="text-xl font-semibold text-sky-700 dark:text-sky-300">{resumeScore}</span>
-                <span className="text-xs font-medium text-muted">Resume match /100</span>
+                <span className="text-xl font-semibold tabular-nums text-sky-700 dark:text-sky-300">{resumeScore}</span>
+                <span className="text-xs font-medium text-muted">Resume match of 100</span>
               </div>
             ) : null}
             {scoutScore != null ? (
@@ -192,13 +197,13 @@ export function JobHeaderCard({ job, pipeline, onRefresh, onLog, compact = false
                 <span
                   className={
                     resumeScore != null
-                      ? "text-sm font-semibold text-muted"
-                      : "text-xl font-semibold text-sky-700 dark:text-sky-300"
+                      ? "text-sm font-semibold tabular-nums text-muted"
+                      : "text-xl font-semibold tabular-nums text-sky-700 dark:text-sky-300"
                   }
                 >
                   {scoutScore}
                 </span>
-                <span className="text-xs font-medium text-muted">Fit /100</span>
+                <span className="text-xs font-medium text-muted">Fit of 100</span>
               </div>
             ) : null}
           </div>
@@ -221,7 +226,7 @@ export function JobHeaderCard({ job, pipeline, onRefresh, onLog, compact = false
           {job.fit_reject_reason ? (
             <p className="text-[11px] text-amber-700 dark:text-amber-300">Not a fit: {job.fit_reject_reason}</p>
           ) : job.fit_reasons?.length ? (
-            <p className="text-[11px] text-muted">Why: {job.fit_reasons.join(" · ")}</p>
+            <p className="text-[11px] text-muted">Why it fits: {job.fit_reasons.join(" · ")}</p>
           ) : null}
           {job.shortlist && job.shortlist.status !== "shortlist" ? (
             <p className="text-[11px] text-amber-700 dark:text-amber-300">
@@ -232,7 +237,7 @@ export function JobHeaderCard({ job, pipeline, onRefresh, onLog, compact = false
                 .join(" · ")}
             </p>
           ) : null}
-          <p className="text-[10px] text-muted">Qualify uses a five-point scale.</p>
+          <p className="text-[11px] text-muted">Qualify uses a five-point scale.</p>
         </div>
       ) : null}
       {!running && (attempt?.status === "interrupted" || retryId) && (
