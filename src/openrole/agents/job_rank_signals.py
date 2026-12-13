@@ -233,7 +233,8 @@ def job_rank_signals(job: Job) -> dict[str, Any]:
     tier_score, tier_label = company_prestige(company_name, domain)
     meta = company.metadata_json if company and isinstance(company.metadata_json, dict) else {}
     company_group = str(meta.get("group") or "").strip() or None
-    startup_target = company_group in {"forbes_30u30", "startup"}
+    # "radar" = startups the company radar discovered from job boards and funding news.
+    startup_target = company_group in {"forbes_30u30", "startup", "radar"}
 
     from openrole.tools.posting_dates import freshness_meta
 

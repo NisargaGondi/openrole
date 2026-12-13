@@ -118,6 +118,21 @@ def _run_job_scout_impl(
         # A named group pass scans that whole list, including boards seen recently.
         company_cooldown_hours = 0.0
 
+    # Company radar: add boards of startups hiring in your areas that no list named yet
+    # (startup-title searches on the ATS sites, funding and launch news). New boards are
+    # scanned first by the rotation below. See openrole.agents.company_radar.
+    radar: dict[str, Any] = {}
+    if (
+        settings.scout_company_radar and include_ats_boards and include_tavily
+        and not dry_run and not group_set
+    ):
+        try:
+            from openrole.agents.company_radar import find_new_companies
+
+            radar = find_new_companies(on_progress=on_progress)
+        except Exception as exc:  # noqa: BLE001
+            radar = {"warnings": [f"company radar: {exc}"]}
+
     with session_scope() as session:
         skip_index = load_scout_skip_index(session)
         applied_roles = load_applied_role_keys(session)
@@ -166,6 +181,9 @@ def _run_job_scout_impl(
     def _progress(msg: str) -> None:
         if on_progress:
             on_progress(msg)
+
+    report.radar_companies_added = list(radar.get("added") or [])
+    report.warnings.extend(radar.get("warnings") or [])
 
     def _discovery_cap_reached() -> bool:
         return (
@@ -964,6 +982,15 @@ def _run_job_scout_impl(
                     _progress(note)
             except Exception as exc:  # noqa: BLE001
                 report.warnings.append(f"qualify: {exc}")
+        # Promote employers behind strong roles; pause boards whose roles keep failing.
+        if settings.scout_company_radar and not group_set:
+            try:
+                from openrole.agents.company_radar import update_company_list
+
+                changes = update_company_list(on_progress=_progress)
+                report.companies_paused = changes["paused"]
+            except Exception as exc:  # noqa: BLE001
+                report.warnings.append(f"company list: {exc}")
 
     do_notion = sync_notion if sync_notion is not None else notion_configured()
     do_sheets = sync_sheets if sync_sheets is not None else True

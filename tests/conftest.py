@@ -43,6 +43,7 @@ def _isolate_env_from_dotenv(monkeypatch, tmp_path):
     monkeypatch.setenv("OPENROLE_SKIP_RECOVERY", "1")  # no restart-recovery thread against test DBs
     monkeypatch.setenv("EMPLOYER_SEARCH_PER_RUN", "0")  # no web searches from Scout runs in tests
     monkeypatch.setenv("SCOUT_AUTO_CLEAN", "false")  # tests/test_role_cleanup.py covers it
+    monkeypatch.setenv("SCOUT_COMPANY_RADAR", "false")  # tests/test_company_radar.py
     monkeypatch.setenv("SCOUT_AUTO_EVALUATE", "false")  # test_evaluate_batch.py, test_job_scout.py
     monkeypatch.setenv("INBOX_AUTO_ADD_APPLICATIONS", "false")  # test_inbox_sync.py turns it on
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'test-openrole.db'}")
@@ -58,6 +59,9 @@ def _isolate_env_from_dotenv(monkeypatch, tmp_path):
     monkeypatch.setattr(scout_log, "_LOG_PATH", tmp_path / "scout_run_log.json")
     monkeypatch.setattr(scout_intelligence, "_INTEL_PATH", tmp_path / "scout_intelligence.json")
     monkeypatch.setattr(star_bank, "_STAR_BANK_PATH", tmp_path / "star_bank.json")
+    import openrole.agents.company_radar as company_radar
+
+    monkeypatch.setattr(company_radar, "_CACHE_PATH", tmp_path / "company_radar.json")
     monkeypatch.setattr(sheets, "_CSV_PATH", tmp_path / "job_tracker.csv")
     import openrole.agents.inbox_sync as inbox_sync
 

@@ -122,6 +122,7 @@ def _scout() -> dict[str, Any]:
         "discovered": report.get("discovered", 0),
         "new_roles": report.get("ingested_new", 0),
         "scored": report.get("evaluated", 0),
+        "new_boards": len(report.get("radar_companies_added") or []),
         "error_count": len(errors),
         "errors": errors[:5],
         "warnings": list(report.get("warnings") or [])[:5],

@@ -170,6 +170,8 @@ def _select_rotated(
     for company in companies:
         if require_target and not is_scout_target_company(company):
             continue
+        if _paused(company):  # company_radar.update_company_list paused it (reason saved)
+            continue
         if not (company.domain or company_has_ats_metadata(company.metadata_json)):
             continue
         last = last_ts_fn(company)
@@ -195,6 +197,12 @@ def _select_rotated(
         return cooldown_pool[:cap], skipped, True
 
     return [], skipped, False
+
+
+def _paused(company: Company) -> bool:
+    from openrole.agents.company_radar import is_paused
+
+    return is_paused(company)
 
 
 def mark_company_scouted(company: Company) -> None:

@@ -77,7 +77,9 @@ def score_fit(parsed: ParsedJob, *, candidate_years: float | None = None) -> Fit
     level = cfg.get("level") or {}
 
     # --- Hard rejects -----------------------------------------------------------
-    senior = _hits(title, level.get("reject_title") or [])
+    # "Member of Technical Staff" is the startup word for engineer, not a Staff level.
+    level_title = title.replace("technical staff", "technical team")
+    senior = _hits(level_title, level.get("reject_title") or [])
     if senior:
         return FitResult(0, reject_reason=f"level: title says '{senior[0].strip()}'")
 
@@ -144,6 +146,11 @@ def score_fit(parsed: ParsedJob, *, candidate_years: float | None = None) -> Fit
     elif _hits(desc[:4000], boosts):
         score += 8
         reasons.append("level: mentions early career")
+    elif _hits(title, level.get("startup_title") or []):
+        # Startups rarely write "new grad"; the hard checks above already ruled out
+        # stated seniority, years, PhD and clearance, and Qualify scores the role next.
+        score += int(level.get("startup_points") or 12)
+        reasons.append("level: startup title")
 
     strengths = cfg.get("strengths") or {}
     s_hits = _hits(desc, strengths.get("terms") or [])

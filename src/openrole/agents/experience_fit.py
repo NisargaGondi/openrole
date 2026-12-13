@@ -143,7 +143,7 @@ _TITLE_FLOOR: tuple[tuple[re.Pattern[str], int], ...] = (
     (re.compile(r"\bdistinguished\b", re.I), 10),
     (re.compile(r"\b(?:sr\.?|senior)\s+principal\b", re.I), 8),
     (re.compile(r"\bprincipal\b", re.I), 6),
-    (re.compile(r"\bstaff\b", re.I), 5),
+    (re.compile(r"(?<!technical )\bstaff\b", re.I), 5),  # not "Member of Technical Staff"
     (re.compile(r"\b(?:sr\.?|senior)\s+(?:software|ml|ai|data|security)\b", re.I), 4),
     (re.compile(r"\b(?:sr\.?|senior)\s+(?:engineer|developer|scientist)\b", re.I), 4),
     # Any other "Senior ..." / "Lead ..." title, and level III+ ladders.

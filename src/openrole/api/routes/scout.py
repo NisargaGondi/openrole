@@ -128,6 +128,14 @@ def scout_targets():
                     "has_ats": company_has_ats_metadata(meta),
                     "last_scouted_at": meta.get("last_scouted_at"),
                     "last_tavily_scouted_at": meta.get("last_tavily_scouted_at"),
+                    "board": next(
+                        (v for k, v in (("greenhouse_token", "greenhouse"), ("ashby_org", "ashby"),
+                                        ("lever_slug", "lever"), ("careers_url", "careers page"))
+                         if meta.get(k)),
+                        None,
+                    ),
+                    "scout_paused_until": meta.get("scout_paused_until"),
+                    "scout_paused_reason": meta.get("scout_paused_reason"),
                 }
             )
     return {"targets": rows, "count": len(rows)}

@@ -385,6 +385,13 @@ class Settings(BaseSettings):
     # Give each role Scout saves a Qualify score (fit 1-5 + report; one model call, about
     # 10 s) so the Jobs list can sort by it. EVALUATE_WORKERS calls run at a time.
     scout_auto_evaluate: bool = Field(default=True, alias="SCOUT_AUTO_EVALUATE")
+    # Company radar (agents/company_radar.py): each run searches the ATS sites with startup
+    # titles and recent funding news for companies not yet scouted, adds their boards, and
+    # promotes or pauses boards by Qualify results. About 9 Tavily searches a run.
+    scout_company_radar: bool = Field(default=True, alias="SCOUT_COMPANY_RADAR")
+    radar_board_queries_per_run: int = Field(default=6, alias="RADAR_BOARD_QUERIES_PER_RUN")
+    radar_news_queries_per_run: int = Field(default=3, alias="RADAR_NEWS_QUERIES_PER_RUN")
+    radar_max_probes: int = Field(default=25, alias="RADAR_MAX_PROBES")
     evaluate_workers: int = Field(default=6, alias="EVALUATE_WORKERS")
     autopilot_max_age_days: int = Field(default=21, alias="AUTOPILOT_MAX_AGE_DAYS")
     autopilot_after_scout: bool = Field(default=False, alias="AUTOPILOT_AFTER_SCOUT")

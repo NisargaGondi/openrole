@@ -22,6 +22,11 @@ level:
     - "graduate program"
     - "associate"
     - "junior"
+  # Startup titles carry no level ("Member of Technical Staff - Security"); a smaller
+  # boost than "new grad" so they clear min_fit when the role family fits.
+  startup_title: ["member of technical staff", "member of the technical staff",
+                  "founding engineer", "founding ml engineer", "founding ai engineer"]
+  startup_points: 12
   reject_title:     # seniority you can't get
     - "senior"
     - "sr."

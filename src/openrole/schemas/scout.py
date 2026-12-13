@@ -33,6 +33,8 @@ class ScoutRunReport(BaseModel):
     discovery_budget_used: int = 0
     ingested_new: int = 0
     evaluated: int = 0  # new roles given a Qualify score this run
+    radar_companies_added: list[str] = Field(default_factory=list)  # new boards from the radar
+    companies_paused: list[str] = Field(default_factory=list)  # boards paused by Qualify results
     updated_existing: int = 0
     skipped_low_score: int = 0
     skipped_not_software: int = 0

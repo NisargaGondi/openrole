@@ -20,12 +20,12 @@ _NON_SOFTWARE_TITLE = re.compile(
     r"sales (?:rep|representative|associate|manager)|account executive|"
     r"marketing manager|brand manager|copywriter|"
     r"recruiter|talent acquisition|hr manager|human resources|"
-    r"customer service|call center|warehouse|forklift|driver|delivery|"
+    r"customer service|call center|warehouse|forklift|delivery driver|truck driver|cdl|"
     r"cashier|retail|store manager|"
     r"bookkeeper|accountant|auditor|tax preparer|paralegal|"
     r"underwriter|loan officer|mortgage|insurance agent|"
     r"property manager|real estate agent|leasing consultant|"
-    r"chef|cook|server|bartender|housekeeper|care coordinator"
+    r"chef|cook|food server|restaurant server|bartender|housekeeper|care coordinator"
     r")\b",
     re.I,
 )
@@ -38,7 +38,9 @@ _SOFTWARE_TITLE = re.compile(
     r"research|applied) engineer|"
     r"research scientist|applied scientist|scientist|"
     r"security researcher|penetration tester|"
-    r"engineering intern|software intern"
+    r"engineering intern|software intern|"
+    # Startup titles: "Member of Technical Staff - Security", "Founding Engineer"
+    r"member of (?:the )?technical staff|technical staff|mts|founding engineer|forward[\s-]deployed"
     r")\b",
     re.I,
 )
