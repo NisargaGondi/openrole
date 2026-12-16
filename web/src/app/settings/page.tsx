@@ -456,8 +456,17 @@ export default function SettingsPage() {
                 <span className="text-3xl font-semibold text-heading">{usd(usage.total_est_cost_usd)}</span>
                 <span className="text-xs text-muted">
                   across {(usage.event_count ?? 0).toLocaleString()} tracked calls
+                  {usage.since
+                    ? ` since ${new Date(usage.since).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" })}`
+                    : ""}
                 </span>
               </div>
+              {usage.last_30_days_usd != null ? (
+                <p className="mt-1 text-xs text-muted">
+                  <span className="font-semibold tabular-nums text-heading">{usd(usage.last_30_days_usd)}</span> in the
+                  last 30 days
+                </p>
+              ) : null}
               {usage.services.length ? (
                 <table className="mt-4 w-full text-sm">
                   <thead>

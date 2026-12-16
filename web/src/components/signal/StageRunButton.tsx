@@ -39,7 +39,7 @@ export function runLabelForStage(step: RunnableStage, done: boolean): string {
     case "apply":
       return done ? "Analyze resume again" : "Analyze resume";
     case "documents":
-      return done ? "Regenerate CV" : "Generate CV";
+      return done ? "Tailor resume again" : "Tailor resume";
     case "apply_assist":
       return done ? "Prepare application again" : "Prepare application";
     default:
@@ -61,7 +61,7 @@ function startMessage(step: RunnableStage): string {
     case "apply":
       return "Analyzing your resume…";
     case "documents":
-      return "Generating a tailored CV…";
+      return "Tailoring your resume…";
     case "apply_assist":
       return "Preparing the application…";
     default:
@@ -193,8 +193,16 @@ export function StageRunButton({
           );
         }
       } else if (step === "documents") {
-        await api.tailorPdf(jobId);
-        onLog("Tailored CV ready");
+        // The tailored resume (what applications upload) runs on the server; wait for it.
+        await api.prepareApplyResume(jobId);
+        for (;;) {
+          await new Promise((r) => window.setTimeout(r, 3000));
+          const s = await api.pathARewriteStatus(jobId);
+          if (s.status === "running") continue;
+          if (s.status === "error") throw new Error(s.error || "Resume tailoring failed");
+          break;
+        }
+        onLog("Tailored resume ready");
       } else if (step === "apply_assist") {
         onLog("Reading the application form…");
         const scraped = await api.applyAssistScrapeForm(jobId, { headless: true });

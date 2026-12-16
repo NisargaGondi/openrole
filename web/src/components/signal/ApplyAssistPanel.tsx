@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import {
   ChevronDown,
   CircleCheck,
@@ -65,7 +65,11 @@ function isBoardUrl(url: string | null | undefined): boolean {
   return /linkedin\.com|indeed\.com|joinhandshake\.com/i.test(url);
 }
 
-export function ApplyAssistPanel({ jobId, job, onLog, onRefresh }: Props) {
+export function ApplyAssistPanel(props: Props) {
+  return <ApplicationEditor key={props.jobId} {...props} />;
+}
+
+function ApplicationEditor({ jobId, job, onLog, onRefresh }: Props) {
   const [questions, setQuestions] = useState(() => questionsFromJob(job));
   const [warnings, setWarnings] = useState<KnockoutWarning[]>([]);
   const [answers, setAnswers] = useState<DraftAnswer[]>(() => answersFromJob(job));
@@ -90,7 +94,10 @@ export function ApplyAssistPanel({ jobId, job, onLog, onRefresh }: Props) {
       ? String(job.application_draft.updated_at || job.application_draft.created_at || "")
       : "";
 
-  useEffect(() => {
+  const revision = JSON.stringify([jobId, job?.application_form?.scraped_at, draftStamp]);
+  const [lastRevision, setLastRevision] = useState<string | null>(null);
+  if (revision !== lastRevision) {
+    setLastRevision(revision);
     const fromJob = questionsFromJob(job);
     if (fromJob) {
       setQuestions(fromJob);
@@ -109,14 +116,14 @@ export function ApplyAssistPanel({ jobId, job, onLog, onRefresh }: Props) {
         if (Array.isArray(warns)) setWarnings(warns as KnockoutWarning[]);
       }
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [jobId, job?.application_form?.scraped_at, draftStamp]);
+  }
 
-  useEffect(() => {
-    setDirectApplyUrl(
-      job?.apply_url || job?.ats?.manual_apply_url || job?.ats?.apply_url || "",
-    );
-  }, [jobId, job?.apply_url, job?.ats?.manual_apply_url, job?.ats?.apply_url]);
+  const savedUrl = job?.apply_url || job?.ats?.manual_apply_url || job?.ats?.apply_url || "";
+  const [lastUrl, setLastUrl] = useState(savedUrl);
+  if (savedUrl !== lastUrl) {
+    setLastUrl(savedUrl);
+    setDirectApplyUrl(savedUrl);
+  }
 
   const loadPreview = async () => {
     setBusy("preview");
@@ -425,11 +432,11 @@ export function ApplyAssistPanel({ jobId, job, onLog, onRefresh }: Props) {
           </div>
         </Disclosure>
 
-        {job?.application_package?.error ? (
+        {job?.readiness?.application_error ? (
           <p className="mt-3 flex gap-1.5 rounded-lg bg-amber-500/[0.07] p-2 text-xs text-amber-800 dark:bg-amber-500/10 dark:text-amber-300">
             <TriangleAlert aria-hidden className="mt-0.5 h-3.5 w-3.5 shrink-0" />
             <span className="min-w-0">
-              Autopilot couldn&apos;t finish the application draft. {job.application_package.error}
+              The application draft couldn&apos;t be finished. {job.readiness.application_error}
             </span>
           </p>
         ) : null}
@@ -665,12 +672,16 @@ export function ApplyAssistPanel({ jobId, job, onLog, onRefresh }: Props) {
           aria-label="Form fill result"
         >
           <p className="flex items-center gap-1.5 text-sm font-semibold text-heading">
-            <CircleCheck aria-hidden className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+            {fillStatus === "submit_unconfirmed" ? (
+              <TriangleAlert aria-hidden className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+            ) : (
+              <CircleCheck aria-hidden className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+            )}
             {fillStatusLabel(fillStatus)}
           </p>
           <p className="mt-1 text-muted">
             {fillResult.submit_clicked
-              ? "Submit was clicked. Check the employer form carefully."
+              ? (fillStatus === "submitted" ? "The employer confirmed receipt." : "Check the employer page or your email before trying again.")
               : "Nothing was submitted."}
           </p>
           {(fillResult.limitations as string[] | undefined)?.length ? (
@@ -807,6 +818,8 @@ function cleanReason(reason: string): string {
 
 const FILL_STATUS_LABELS: Record<string, string> = {
   filled_pending_review: "Filled in Chrome, waiting for your review",
+  submitted: "Application submitted",
+  submit_unconfirmed: "Submission needs verification",
   dry_run: "Test run, nothing filled",
   scraped: "Form read",
   no_form: "No form found",

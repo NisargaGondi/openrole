@@ -60,11 +60,12 @@ function summaryForStep(step: string, detail: JobDetail): string {
         ? `${detail.draft_count} ${detail.draft_count === 1 ? "draft" : "drafts"}`
         : "No drafts yet";
     case "apply": {
+      // Same rule as the pipeline: done only once the tailored resume exists.
+      const tailored = job.readiness?.resume;
+      if (tailored === "done") return "Tailored resume ready";
+      if (tailored === "needs_review") return "Tailored resume needs review";
       const hasResume = Boolean(job.resume_score != null || job.resume_report || job.resume_analyses);
-      const hasPdf = Boolean(job.documents?.tailored_pdf_path || job.documents?.html_path);
-      if (hasResume && hasPdf) return "Resume scored · CV ready";
-      if (hasResume) return "Resume scored · CV not generated";
-      return "Not analyzed yet";
+      return hasResume ? "Resume scored · not tailored yet" : "Not analyzed yet";
     }
     case "apply_assist": {
       const draft = Boolean(job.application_draft);

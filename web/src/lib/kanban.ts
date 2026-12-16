@@ -10,8 +10,8 @@ export const KANBAN_COLUMNS = [
   },
   {
     id: "pipeline_complete",
-    label: "Prepared",
-    hint: "Qualify, people and research done",
+    label: "Ready to apply",
+    hint: "Tailored resume and drafted answers are ready",
     color: "#6366f1",
   },
   {

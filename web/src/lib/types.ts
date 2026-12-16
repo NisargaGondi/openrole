@@ -283,6 +283,10 @@ export type Job = {
     | null;
   /** Present on list endpoint enrichment. */
   pipeline?: PipelineState;
+  /** Role detail only. */
+  readiness?: RoleReadiness;
+  /** Jobs list only: something here needs the user. */
+  attention?: "submit_unconfirmed" | "prep_failed" | "paused" | null;
   pipeline_attempt?: {
     id?: string;
     status: string;
@@ -464,6 +468,10 @@ export type SettingsResponse = {
     total_est_cost_usd: number;
     activity_lines_scanned?: number;
     event_count?: number;
+    /** Spend in the last 30 days (all tracked calls). */
+    last_30_days_usd?: number;
+    /** First tracked call (ISO). */
+    since?: string | null;
     by_job?: {
       job_id: string;
       job_title?: string;
@@ -486,7 +494,45 @@ export type SettingsResponse = {
   };
 };
 
-export type PipelineState = Record<string, "done" | "pending">;
+export type PipelineState = Record<string, "done" | "pending" | "review">;
+
+/** Where a role is and what blocks it (server: agents/readiness.py). */
+export type RoleReadiness = {
+  stage:
+    | "found"
+    | "qualified"
+    | "dealbreaker"
+    | "closed"
+    | "preparing"
+    | "paused"
+    | "needs_attention"
+    | "ready"
+    | "submit_unconfirmed"
+    | "applied"
+    | "archived";
+  label: string;
+  next: string;
+  blockers: string[];
+  dealbreakers: string[];
+  dealbreaker_override: boolean;
+  resume: "done" | "needs_review" | "missing";
+  application: "done" | "failed" | "missing";
+  application_error: string | null;
+  open_questions: number;
+  submission: { state: "unconfirmed" | "confirmed"; at?: string; note?: string; url?: string } | null;
+};
+
+export type AppNotification = {
+  id: number;
+  kind: string;
+  level: "ok" | "info" | "warn" | "err";
+  title: string;
+  body: string | null;
+  job_id: string | null;
+  link: string | null;
+  created_at: string | null;
+  read: boolean;
+};
 
 export type ActivityLine = {
   id: number;

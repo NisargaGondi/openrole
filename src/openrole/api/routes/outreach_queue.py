@@ -113,8 +113,15 @@ def outreach_queue(
         from openrole.agents.employment_verify import EXCLUDED_EMPLOYMENT
 
         groups: dict[str, dict[str, Any]] = {}
-        from openrole.tools.mail_domain import has_mx
+        from openrole.tools.mail_domain import has_mx, warm_mx
 
+        # One DNS lookup per mail domain, in parallel: done one at a time this
+        # was ~3 s on the first load after every restart.
+        warm_mx(
+            (c.email or "").rsplit("@", 1)[-1].lower()
+            for o, c, _ in rows
+            if o.channel == OutreachChannel.EMAIL and "@" in (c.email or "")
+        )
         hidden = {"no_address": 0, "already_contacted": 0, "not_at_company": 0, "undeliverable": 0}
         for outreach, contact, job in rows:
             is_email = outreach.channel == OutreachChannel.EMAIL

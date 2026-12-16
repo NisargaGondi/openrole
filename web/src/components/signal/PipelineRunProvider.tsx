@@ -6,7 +6,7 @@ import {
   useCallback,
   useContext,
   useEffect,
-  useLayoutEffect,
+  useSyncExternalStore,
   useMemo,
   useRef,
   useState,
@@ -80,7 +80,11 @@ function PipelineRunsChip({
   requestCancel: (jobId: string) => Promise<boolean>;
 }) {
   const [open, setOpen] = useState(false);
-  const [pos, setPos] = useState<PipelineChipPosition | null>(null);
+  const [pos, setPos] = useState<PipelineChipPosition | null>(() => {
+    const saved = loadPipelineChipPosition();
+    const width = Math.min(640, window.innerWidth - 32);
+    return saved ? clampPipelineChipPosition(saved, width, 56) : defaultPipelineChipPosition(width, 56);
+  });
   const [dragging, setDragging] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(
@@ -105,16 +109,6 @@ function PipelineRunsChip({
     return { w, h };
   }, []);
 
-  useLayoutEffect(() => {
-    const saved = loadPipelineChipPosition();
-    const { w, h } = measureChip();
-    if (saved) {
-      setPos(clampPipelineChipPosition(saved, w, h));
-    } else {
-      setPos(defaultPipelineChipPosition(w, h));
-    }
-  }, [measureChip]);
-
   useEffect(() => {
     const onResize = () => {
       setPos((prev) => {
@@ -123,8 +117,10 @@ function PipelineRunsChip({
         return clampPipelineChipPosition(prev, w, h);
       });
     };
+    const observer = new ResizeObserver(onResize);
+    if (rootRef.current) observer.observe(rootRef.current);
     window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
+    return () => { observer.disconnect(); window.removeEventListener("resize", onResize); };
   }, [measureChip]);
 
   useEffect(() => {
@@ -142,10 +138,6 @@ function PipelineRunsChip({
       document.removeEventListener("keydown", onKey);
     };
   }, [open]);
-
-  useEffect(() => {
-    if (!count) setOpen(false);
-  }, [count]);
 
   const panelAbove =
     pos == null || pos.y > (typeof window !== "undefined" ? window.innerHeight * 0.45 : 400);
@@ -327,19 +319,16 @@ function PipelineRunsChip({
   );
 }
 
-export function PipelineRunProvider({ children }: { children: React.ReactNode }) {
-  const [activeRuns, setActiveRuns] = useState<PipelineRunState[]>([]);
-  const [showBanner, setShowBanner] = useState(true);
-  const [cancelError, setCancelError] = useState<string | null>(null);
-  const [mounted, setMounted] = useState(false);
+const subscribeMount = () => () => {};
 
-  useEffect(() => {
-    setMounted(true);
-  }, []);
+export function PipelineRunProvider({ children }: { children: React.ReactNode }) {
+  const [activeRuns, setActiveRuns] = useState<PipelineRunState[]>(loadPipelineRuns);
+  const [showBanner] = useState(() => loadLiveUpdatePrefs().showPipelineBanner);
+  const [cancelError, setCancelError] = useState<string | null>(null);
+  const mounted = useSyncExternalStore(subscribeMount, () => true, () => false);
 
   const syncFromServer = useCallback(async () => {
-    try {
-      const { runs } = await api.pipelineStatus();
+    await api.pipelineStatus().then(({ runs }) => {
       if (runs.length) {
         const next = runs.map((r) => ({
           jobId: r.job_id,
@@ -371,15 +360,12 @@ export function PipelineRunProvider({ children }: { children: React.ReactNode })
         if (prev.length) clearPipelineRuns();
         return [];
       });
-    } catch {
-      /* API offline — keep sessionStorage state */
-    }
+    }, () => {
+      /* Keep the locally tracked runs while offline. */
+    });
   }, []);
 
   useEffect(() => {
-    setShowBanner(loadLiveUpdatePrefs().showPipelineBanner);
-    const stored = loadPipelineRuns();
-    if (stored.length) setActiveRuns(stored);
     void syncFromServer();
   }, [syncFromServer]);
 

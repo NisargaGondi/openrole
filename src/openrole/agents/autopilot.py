@@ -20,7 +20,7 @@ from typing import Any
 
 from sqlalchemy import exists, select
 
-from openrole.agents.shortlist import assess_shortlist
+from openrole.agents.shortlist import assess_job_cached
 from openrole.config import get_settings
 from openrole.db.models import Job, JobStatus, Outreach
 from openrole.db.session import session_scope
@@ -76,6 +76,27 @@ def _last_seen(job: Job) -> datetime:
     return max(seen) if seen else datetime.min.replace(tzinfo=timezone.utc)
 
 
+_PAST_STATUSES = (
+    JobStatus.APPLIED, JobStatus.ASSESSMENT, JobStatus.INTERVIEWING, JobStatus.WAITLIST,
+    JobStatus.OFFER, JobStatus.REJECTED,
+)
+
+
+def _role_key(company_id: str | None, title: str | None) -> str | None:
+    """Company plus title without bracketed notes: "Research Engineer, Cybersecurity RL
+    (Reinforcement Learning)" and "Research Engineer, Cybersecurity RL" are one role."""
+    import re
+
+    words = re.findall(r"[a-z0-9]+", re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", (title or "").casefold()))
+    return f"{company_id}::{' '.join(words)}" if company_id and words else None
+
+
+def applied_role_keys(session) -> set[str]:
+    """Roles already applied to (or decided), so a second saved copy is not prepared again."""
+    rows = session.execute(select(Job.company_id, Job.title).where(Job.status.in_(_PAST_STATUSES))).all()
+    return {key for company_id, title in rows if (key := _role_key(company_id, title))}
+
+
 def select_candidates(
     *,
     limit: int | None = None,
@@ -112,8 +133,11 @@ def select_candidates(
     picked: list[dict[str, Any]] = []
     with session_scope() as session:
         rows = session.scalars(query).all()
+        applied_keys = applied_role_keys(session)
         for job in rows:
             raw = job.raw_payload or {}
+            if _role_key(job.company_id, job.title) in applied_keys:
+                continue
             if _last_seen(job) < cutoff:
                 continue
             liveness = raw.get("liveness") if isinstance(raw.get("liveness"), dict) else {}
@@ -137,10 +161,7 @@ def select_candidates(
                 reason = f"new-grad role, scout relevance {relevance}/100 (will be evaluated first)"
             else:
                 continue
-            assessment = assess_shortlist(
-                title=job.title, description=job.description, locations=job.locations, raw=raw, settings=settings,
-                source_platform=job.source_platform,
-            )
+            assessment = assess_job_cached(job, raw)
             record = {
                 "job_id": job.id,
                 "company": job.company.name if job.company else None,
@@ -210,6 +231,11 @@ def run_autopilot(
             + (" …" if len(candidates) > 4 else ""),
             icon="sparkles",
         )
+        from openrole.notifications import notify
+
+        notify("autopilot_started", f"Autopilot is preparing {len(candidates)} role(s)",
+               ", ".join(f"{r.get('company')} · {r.get('title')}" for r in candidates[:6]),
+               link="/jobs")
     else:
         act_log("Autopilot: no new roles meet the bar right now", icon="dot")
     return {

@@ -1544,7 +1544,7 @@ def infer_email_local_pattern(full_name: str, email: str, domain: str) -> str | 
 
 
 def delete_job(session, job_id: str) -> bool:
-    """Delete one job and its outreach/applications. Returns False if not found."""
+    """Delete one job, its unsent drafts and applications. Returns False if not found."""
     from sqlalchemy import delete
 
     from openrole.agents.scout_intelligence import record_deleted_job
@@ -1560,6 +1560,14 @@ def delete_job(session, job_id: str) -> bool:
         source_url=job.source_url,
         apply_url=job.apply_url,
         reason="user_deleted",
+    )
+    # Messages he already sent stay (unlinked from the role): they are what stops
+    # OpenRole from drafting to the same person again. Only unsent drafts go.
+    from sqlalchemy import update
+
+    history = (OutreachStatus.SENT, OutreachStatus.REPLIED, OutreachStatus.NO_RESPONSE)
+    session.execute(
+        update(Outreach).where(Outreach.job_id == job_id, Outreach.status.in_(history)).values(job_id=None)
     )
     session.execute(delete(Outreach).where(Outreach.job_id == job_id))
     session.execute(delete(Application).where(Application.job_id == job_id))
@@ -1603,6 +1611,11 @@ def update_job_status(session, job_id: str, status: JobStatus | str) -> Job:
             status="Applied",
             followup_autoseed_pending=True,
         )
+    if status not in (JobStatus.DISCOVERED, JobStatus.REVIEWING):
+        # Every caller (Jobs, Gmail sync, guarded submit) keeps the board in step.
+        # Discovered/Reviewing columns depend on sent outreach, so callers with
+        # that count sync those themselves.
+        sync_kanban_column_from_job(session, job)
     session.flush()
     return job
 
@@ -1904,6 +1917,10 @@ def _infer_kanban_column(job: Job, *, sent_email_count: int = 0) -> str:
     return "discovered"
 
 
+_STATUS_OWNS_COLUMN = {"rejected": "rejected", "offer": "job_offered"}
+_EARLY_COLUMNS = {"discovered", "networks_reached", "pipeline_complete", "applied"}
+
+
 def resolve_kanban_column(job: Job, *, sent_email_count: int = 0) -> str:
     """Effective kanban column for a job (stored preference or inferred from status)."""
     tracker = _job_tracker_meta(job)
@@ -1912,6 +1929,12 @@ def resolve_kanban_column(job: Job, *, sent_email_count: int = 0) -> str:
 
     if status == "archived":
         return "archived"
+    # Later statuses are facts (Gmail said rejected, you got an offer): a column
+    # stored before that happened must not hide it.
+    if status in _STATUS_OWNS_COLUMN:
+        return _STATUS_OWNS_COLUMN[status]
+    if status in ("interviewing", "waitlist", "assessment") and stored in _EARLY_COLUMNS:
+        return "assessment" if status == "assessment" else "interview"
 
     if isinstance(stored, str) and stored in KANBAN_COLUMNS:
         if status == "applied" and stored == "pipeline_complete":
@@ -2416,3 +2439,82 @@ def load_applied_role_keys(session) -> set[str]:
         .where(Job.status.in_(_APPLIED_STATUSES))
     ).all()
     return {role_key_for(company, title) for company, title in rows}
+
+
+def tailored_resume_state(raw: dict | None) -> str:
+    """``done`` (fact-checked tailored resume with a PDF), ``needs_review`` or ``missing``."""
+    from openrole.agents.document_paths import resolve_job_pdf_path
+
+    raw = raw or {}
+    apply = raw.get("apply_resume") if isinstance(raw.get("apply_resume"), dict) else {}
+    if apply.get("method") != "path_a_deep_rewrite":
+        return "missing"
+    status = (apply.get("cursor_rewrite") or {}).get("status")
+    if status == "needs_review":
+        return "needs_review"
+    if status != "done":
+        return "missing"
+    pdf = resolve_job_pdf_path(raw, require_rewrite=True)
+    return "done" if pdf is not None and pdf.is_file() else "missing"
+
+
+def dealbreaker_overridden(raw: dict | None) -> bool:
+    return bool((raw or {}).get("dealbreaker_override"))
+
+
+def set_dealbreaker_override(job_id: str, on: bool) -> None:
+    """Remember that the user chose to continue past this role's dealbreakers."""
+    with session_scope() as session:
+        job = session.get(Job, job_id)
+        if job is None:
+            return
+        raw = dict(job.raw_payload or {})
+        if on:
+            raw["dealbreaker_override"] = {"at": datetime.now(timezone.utc).isoformat()}
+        else:
+            raw.pop("dealbreaker_override", None)
+        job.raw_payload = raw
+
+
+def application_ready(job: Job) -> bool:
+    """A tailored resume and drafted answers exist and Qualify found no dealbreaker
+    (or the user chose to continue past it)."""
+    raw = job.raw_payload or {}
+    if tailored_resume_state(raw) != "done":
+        return False  # only the reviewed tailored resume (not the basic CV) counts
+    draft = raw.get("application_draft")
+    evaluation = raw.get("evaluation") if isinstance(raw.get("evaluation"), dict) else {}
+    return bool(
+        isinstance(draft, dict) and draft
+        and evaluation and (not evaluation.get("hard_stops") or dealbreaker_overridden(raw))
+    )
+
+
+def sync_ready_to_apply(job_id: str) -> str | None:
+    """Move a role between Discovered and Ready to apply (status reviewing) as its package changes.
+
+    Only touches roles that have not been applied to or moved further by hand.
+    Returns the new status when it changed.
+    """
+    with session_scope() as session:
+        job = session.get(Job, job_id)
+        if job is None or job.status not in (JobStatus.DISCOVERED, JobStatus.REVIEWING):
+            return None
+        raw = dict(job.raw_payload or {})
+        if application_ready(job):
+            target = JobStatus.REVIEWING
+        else:
+            # Step back when Qualify finds a dealbreaker, or when OpenRole moved the
+            # role here and its package is no longer complete (tailored resume
+            # blocked or missing). A role moved by hand stays where it was put.
+            evaluation = raw.get("evaluation") or {}
+            hard_stop = (isinstance(evaluation, dict) and bool(evaluation.get("hard_stops"))
+                         and not dealbreaker_overridden(raw))
+            target = JobStatus.DISCOVERED if hard_stop or raw.get("ready_auto") else job.status
+        if job.status == target:
+            return None
+        raw["ready_auto"] = target == JobStatus.REVIEWING
+        job.raw_payload = raw
+        job.status = target
+        sync_kanban_column_from_job(session, job)
+        return target.value

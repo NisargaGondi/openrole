@@ -181,15 +181,16 @@ export function PageHeader({
   return (
     <header
       className={cn(
-        "glass-float flex shrink-0 items-start justify-between gap-3 rounded-2xl px-3 py-2.5",
+        // Phones: actions wrap under the title instead of squeezing it into a narrow column.
+        "glass-float flex shrink-0 flex-wrap items-start justify-between gap-x-3 gap-y-2 rounded-2xl px-3 py-2.5",
         className,
       )}
     >
-      <div className="min-w-0">
+      <div className="min-w-[12rem] flex-1">
         <h1 className="text-xl font-semibold tracking-tight text-heading">{title}</h1>
         {subtitle ? <p className="mt-0.5 text-xs text-muted">{subtitle}</p> : null}
       </div>
-      {actions ? <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div> : null}
+      {actions ? <div className="flex max-w-full flex-wrap items-center gap-2">{actions}</div> : null}
     </header>
   );
 }
@@ -202,6 +203,7 @@ export function SectionCard({
   className,
   tight,
   action,
+  id,
 }: {
   title?: string;
   description?: string;
@@ -209,9 +211,10 @@ export function SectionCard({
   className?: string;
   tight?: boolean;
   action?: ReactNode;
+  id?: string;
 }) {
   return (
-    <section className={cn("glass rounded-2xl", tight ? "p-4" : "p-5", className)}>
+    <section id={id} className={cn("glass rounded-2xl scroll-mt-24", tight ? "p-4" : "p-5", className)}>
       {(title || action) && (
         <div className="mb-3 flex items-start justify-between gap-3">
           <div className="min-w-0">

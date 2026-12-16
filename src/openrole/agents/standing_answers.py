@@ -109,6 +109,16 @@ def _yes_no(question: str, options: list[str], value: bool) -> str | None:
     return None
 
 
+def _us_or_other(question: str) -> bool:
+    """'... in the United States or the United Kingdom?' — a yes for the US settles it."""
+    us = _US.search(question)
+    other = _OTHER_COUNTRY.search(question)
+    if not us or not other:
+        return False
+    lo, hi = sorted((us.start(), other.start()))
+    return bool(re.search(r"\bor\b|/", question[lo:hi + 1], re.I))
+
+
 def _country_ok(question: str, us_job: bool | None) -> bool:
     """The question is about working in the US (named, or the job's US country)."""
     if _OTHER_COUNTRY.search(question):
@@ -134,7 +144,7 @@ def standing_answer(question: str, *, us_job: bool | None = None) -> StandingAns
     if has_sponsor and needs is not None and not _SPONSOR_EXCLUDE.search(q):
         if has_auth and not _NEED.search(q):
             return None  # "authorized ... (sponsorship)" without asking whether he needs it
-        if _OTHER_COUNTRY.search(q) or (us_job is False and not _US.search(q)):
+        if (_OTHER_COUNTRY.search(q) and not (needs and _us_or_other(q))) or (us_job is False and not _US.search(q)):
             return None  # he needs sponsorship for the US; other countries are his call
         detail = (getattr(settings, "candidate_sponsorship_detail", None) or "").strip()
         if _SPONSOR_DETAIL.search(q) and not options:
@@ -148,7 +158,9 @@ def standing_answer(question: str, *, us_job: bool | None = None) -> StandingAns
         return None
 
     authorized = getattr(settings, "candidate_work_authorized_us", None)
-    if has_auth and authorized is not None and not _AUTH_EXCLUDE.search(q) and _country_ok(q, us_job):
+    if has_auth and authorized is not None and not _AUTH_EXCLUDE.search(q) and (
+        _country_ok(q, us_job) or (authorized and _us_or_other(q))
+    ):
         pick = _yes_no(q, options, bool(authorized))
         if pick:
             return StandingAnswer("work_authorization", pick, "Your standing answer (CANDIDATE_WORK_AUTHORIZED_US).")

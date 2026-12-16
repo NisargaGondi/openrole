@@ -23,7 +23,7 @@ const STATUS_ORDER = [
 
 const STATUS_LABELS: Record<string, string> = {
   discovered: "Discovered",
-  reviewing: "Researching",
+  reviewing: "Ready to apply",
   applied: "Applied",
   assessment: "Assessment",
   interviewing: "Interview",

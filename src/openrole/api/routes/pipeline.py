@@ -44,8 +44,11 @@ def _opts_from_query(
     resume_label: str | None,
     resume_labels: list[str] | None,
     auto_approve: bool = False,
+    run_qualify: bool = False,
+    run_application_prep: bool = False,
+    override_hard_stops: bool = False,
 ) -> PipelineOptions:
-    return PipelineOptions.from_sse_flags(
+    opts = PipelineOptions.from_sse_flags(
         run_people=run_people,
         run_research=run_research,
         run_outreach=run_outreach,
@@ -53,13 +56,23 @@ def _opts_from_query(
         resume_label=resume_label,
         resume_labels=resume_labels,
         auto_approve=auto_approve,
-        include_qualify=False,
+        include_qualify=run_qualify,
     )
+    # One button prepares the whole application: the form and drafted answers
+    # run after the tailored resume. Never submits.
+    return opts.model_copy(update={
+        "run_application_prep": run_application_prep,
+        "override_hard_stops": override_hard_stops,
+    })
 
 
 def _step_from_opts(opts: PipelineOptions) -> str:
     if opts.run_liveness or opts.run_evaluate:
         return "pipeline"
+    if opts.run_application_prep and not any(
+        (opts.run_people, opts.run_research, opts.run_outreach, opts.run_resume)
+    ):
+        return "apply_assist"
     stages: list[tuple[str, bool]] = [
         ("people", opts.run_people),
         ("research", opts.run_research),
@@ -151,10 +164,21 @@ def stream_pipeline(
     resume_label: str | None = Query(None),
     resume_labels: str | None = Query(None, description="Comma-separated resume labels, or __all__"),
     auto_approve: bool = Query(False),
+    run_qualify: bool = Query(False, description="Check the posting is live and score it first"),
+    run_application_prep: bool = Query(False, description="Read the application form and draft answers"),
+    override_hard_stops: bool = Query(False, description="Continue past dealbreakers (saved on the role)"),
 ):
     """SSE stream — avoids HTTP timeout for long LangGraph runs."""
-    if not any([run_people, run_research, run_outreach, run_resume]):
+    if not any([run_people, run_research, run_outreach, run_resume, run_qualify, run_application_prep]):
         raise HTTPException(400, "Enable at least one pipeline stage")
+    from openrole.db.repository import dealbreaker_overridden, set_dealbreaker_override
+
+    if override_hard_stops:
+        set_dealbreaker_override(job_id, True)
+    else:
+        with session_scope() as session:
+            job = get_job_with_company(session, job_id)
+            override_hard_stops = bool(job and dealbreaker_overridden(job.raw_payload))
     labels = [s.strip() for s in resume_labels.split(",") if s.strip()] if resume_labels else None
     opts = _opts_from_query(
         run_people=run_people,
@@ -164,6 +188,9 @@ def stream_pipeline(
         resume_label=resume_label,
         resume_labels=labels,
         auto_approve=auto_approve,
+        run_qualify=run_qualify,
+        run_application_prep=run_application_prep,
+        override_hard_stops=override_hard_stops,
     )
     return StreamingResponse(
         _sse_stream(job_id, opts),
@@ -177,6 +204,10 @@ def run_pipeline(job_id: str, body: PipelineBody):
     """Redirect clients to SSE stream — sync POST kept for compatibility."""
     from openrole.api.activity_store import log as act_log
     from openrole.graph.pipeline_runner import run_pipeline_until_pause
+
+    with session_scope() as session:
+        if get_job_with_company(session, job_id) is None:
+            raise HTTPException(404, "Job not found")
 
     act_log("Pipeline started", icon="dot")
     opts = PipelineOptions.from_sse_flags(

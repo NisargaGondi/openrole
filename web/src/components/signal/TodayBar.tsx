@@ -110,6 +110,8 @@ export function TodayBar({ className }: { className?: string }) {
   const statusUpdates = inbox?.status_change_count ?? inbox?.status_changes?.length ?? 0;
   const toAdd = inbox?.untracked_count ?? 0;
   const rolesReady = steps.ready?.ok ? (steps.ready.count ?? steps.ready.roles?.length ?? 0) : null;
+  const readyToApply = steps.ready?.ok ? (steps.ready.ready_to_apply ?? null) : null;
+  const gmailMissing = Boolean(inbox?.ok && inbox.skipped);
   const newCount = steps.ready?.new_count ?? newRoles.length;
   const followupsDue = steps.followups?.ok ? (steps.followups.due_count ?? 0) : null;
   const schedule = st
@@ -140,8 +142,13 @@ export function TodayBar({ className }: { className?: string }) {
   } else {
     stats = (
       <>
+        {readyToApply ? (
+          <Link href="/jobs?stage=pipeline_complete" className="-my-1 rounded py-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40">
+            <Stat value={readyToApply} label="ready to apply" />
+          </Link>
+        ) : null}
         {rolesReady != null ? (
-          <Stat value={rolesReady} label={plural(rolesReady, "role ready", "roles ready")}>
+          <Stat value={rolesReady} label={plural(rolesReady, "strong match to prepare", "strong matches to prepare")}>
             {newCount ? <Badge tone="success">{newCount} new</Badge> : null}
           </Stat>
         ) : null}
@@ -153,6 +160,16 @@ export function TodayBar({ className }: { className?: string }) {
           <Stat value={toAdd} label={plural(toAdd, "application to add", "applications to add")} />
         ) : null}
         {followupsDue != null ? <Stat value={followupsDue} label={plural(followupsDue, "follow-up due", "follow-ups due")} /> : null}
+        {gmailMissing ? (
+          <Link
+            href="/outreach#connect-inbox"
+            className="-my-1 flex items-center gap-1 rounded py-1 text-xs text-amber-700 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40 dark:text-amber-300"
+            title="Replies and status updates weren't checked. See how to connect Gmail on the Send page."
+          >
+            <AlertCircle className="h-3.5 w-3.5" aria-hidden />
+            Gmail not connected
+          </Link>
+        ) : null}
         {failed.length ? (
           <span className="flex items-center gap-1 text-xs text-rose-600 dark:text-rose-400">
             <AlertCircle className="h-3.5 w-3.5" aria-hidden />
@@ -221,7 +238,7 @@ export function TodayBar({ className }: { className?: string }) {
                 disabled={starting != null}
                 icon={<Inbox className="h-3.5 w-3.5" />}
                 onClick={() => void run(true)}
-                title="Inbox and follow-ups only. Takes about a minute."
+                title="Gmail, follow-ups and today's list (skips Scout). Takes about a minute."
               >
                 Check inbox
               </Button>

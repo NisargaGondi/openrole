@@ -157,7 +157,8 @@ def _add_board(
     meta = dict(company.metadata_json or {})
     meta.setdefault(key, slug)
     meta.setdefault("tier", tier)
-    meta.setdefault("group", RADAR_GROUP)
+    # Boards added because an employer had strong roles are not necessarily startups.
+    meta.setdefault("group", "promoted" if tier == "promoted" else RADAR_GROUP)
     meta.setdefault("priority", 1)
     meta["radar"] = {"source": source, "found_at": now.isoformat(), "evidence": evidence[:300]}
     company.metadata_json = meta  # reassign so the JSON column is saved

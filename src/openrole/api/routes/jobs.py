@@ -170,8 +170,16 @@ def hygiene_stale(body: StaleHygieneBody = StaleHygieneBody()):
     return result
 
 
+def _refuse_while_running(job_id: str, action: str) -> None:
+    from openrole.api.pipeline_run_store import is_running
+
+    if is_running(job_id):
+        raise HTTPException(409, f"The pipeline is still running for this role. Pause it before you {action}.")
+
+
 @router.delete("/jobs/{job_id}")
 def remove_job(job_id: str):
+    _refuse_while_running(job_id, "remove it")
     with session_scope() as session:
         if not delete_job(session, job_id):
             raise HTTPException(404, "Job not found")
@@ -191,6 +199,8 @@ def remove_job(job_id: str):
 def patch_status(job_id: str, body: StatusBody):
     from openrole.db.repository import maybe_autoseed_followups
 
+    if body.status in {"archived", "rejected"}:
+        _refuse_while_running(job_id, "move it")
     with session_scope() as session:
         try:
             job = update_job_status(session, job_id, JobStatus(body.status))
@@ -208,6 +218,41 @@ def patch_status(job_id: str, body: StatusBody):
             payload["followups_seeded"] = True
             payload["followups"] = seeded.get("followups")
     return payload
+
+
+class SubmissionBody(BaseModel):
+    outcome: str  # "applied": it went through; "not_submitted": it didn't
+
+
+@router.post("/jobs/{job_id}/submission")
+def resolve_submission(job_id: str, body: SubmissionBody):
+    """The user settles a Submit that OpenRole clicked but could not confirm."""
+    from datetime import datetime, timezone
+
+    from openrole.db.models import Job
+
+    if body.outcome not in {"applied", "not_submitted"}:
+        raise HTTPException(400, "outcome must be applied or not_submitted")
+    with session_scope() as session:
+        job = session.get(Job, job_id)
+        if job is None:
+            raise HTTPException(404, "Job not found")
+        raw = dict(job.raw_payload or {})
+        pending = raw.pop("submit_unconfirmed", None)
+        if not pending:
+            raise HTTPException(409, "This role has no unconfirmed submission.")
+        now = datetime.now(timezone.utc).isoformat()
+        history = list(raw.get("submission_history") or [])
+        history.append({**pending, "resolved": body.outcome, "resolved_at": now})
+        raw["submission_history"] = history[-10:]
+        if body.outcome == "applied":
+            raw["auto_submitted_at"] = pending.get("at") or now
+        job.raw_payload = raw
+    if body.outcome == "applied":
+        return patch_status(job_id, StatusBody(status="applied"))
+    act_log("Submission marked as not sent: a new attempt is allowed", level="info", job_id=job_id)
+    with session_scope() as session:
+        return {"job": job_to_dict(get_job_with_company(session, job_id))}
 
 
 @router.patch("/jobs/{job_id}/kanban")

@@ -9,6 +9,9 @@ and offer a one-click restart when nothing is running.
 
 from __future__ import annotations
 
+import itertools
+import threading
+
 import hashlib
 import os
 import subprocess
@@ -75,9 +78,45 @@ def build_status() -> dict[str, Any]:
     }
 
 
+_IN_FLIGHT: dict[int, str] = {}
+_IN_FLIGHT_LOCK = threading.Lock()
+_IN_FLIGHT_IDS = itertools.count(1)
+
+# Long requests a restart would cut off; labels for the "Still running" message.
+_REQUEST_LABELS = (
+    ("/api/apply-assist/", "application prep"),
+    ("/api/career-ops/", "Qualify or resume tailoring"),
+    ("/api/interview-followup/", "interview prep"),
+    ("/api/scout", "a Scout run"),
+)
+
+
+def request_label(method: str, path: str) -> str | None:
+    if method != "POST" or path.startswith("/api/admin/"):
+        return None
+    for prefix, label in _REQUEST_LABELS:
+        if path.startswith(prefix):
+            return label
+    return None
+
+
+def track_request(label: str) -> int:
+    with _IN_FLIGHT_LOCK:
+        token = next(_IN_FLIGHT_IDS)
+        _IN_FLIGHT[token] = label
+        return token
+
+
+def untrack_request(token: int) -> None:
+    with _IN_FLIGHT_LOCK:
+        _IN_FLIGHT.pop(token, None)
+
+
 def busy_reasons() -> list[str]:
-    """Work a restart would cut off: pipeline runs, the daily routine, inbox sync, rewrites."""
+    """Work a restart would cut off: pipeline runs, long requests, the daily routine, inbox sync, rewrites."""
     reasons: list[str] = []
+    with _IN_FLIGHT_LOCK:
+        reasons.extend(sorted(set(_IN_FLIGHT.values())))
     try:
         from openrole.api.pipeline_run_store import get_active_runs
 

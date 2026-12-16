@@ -55,10 +55,6 @@ export function ResumeComparePanel({ job, onRefresh, onLog }: Props) {
   const defaultLabel = useMemo(() => pickDefaultResumeLabel(job), [job]);
   const names = useMemo(() => shortResumeNames(analyses.map((a) => a.label)), [analyses]);
 
-  useEffect(() => {
-    setSelectedLabel(null);
-  }, [job.id]);
-
   const activeLabel = selectedLabel ?? defaultLabel;
   const selectedEntry: ResumeAnalysisEntry | null =
     analyses.find((entry) => entry.label === activeLabel) ?? analyses[0] ?? null;
@@ -255,7 +251,6 @@ export function ResumeComparePanel({ job, onRefresh, onLog }: Props) {
               preview={pack.updated?.text_preview}
               htmlHref={pack.updated?.html_path ? `/api/career-ops/documents/${job.id}/html?v=${docVersion}` : null}
               pdfHref={pack.updated?.pdf_path ? `/api/career-ops/documents/${job.id}/pdf?v=${docVersion}` : null}
-              preferHtml
               keywords={pack.updated?.keywords_applied}
             />
           </div>

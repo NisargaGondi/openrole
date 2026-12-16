@@ -1,4 +1,4 @@
-"""Greenhouse application form-fill assist — NEVER clicks Submit/Apply final."""
+"""Reviewed employer form filling and explicitly requested, guarded submission."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from concurrent.futures import Future
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import Lock, Thread
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urlparse
 
 from openrole.agents.ats_form import (
@@ -37,13 +37,13 @@ _SCREENSHOT_ROOT = _REPO_ROOT / "data" / "documents"
 
 # Labels we will attempt to fill (conservative text/textarea only).
 _FIELD_ALIASES: dict[str, tuple[str, ...]] = {
-    "first_name": ("first name", "firstname", "given name"),
-    "last_name": ("last name", "lastname", "family name", "surname"),
-    "full_name": ("full name", "name", "legal name"),
+    "first_name": ("first name", "firstname", "given name", "legal first name"),
+    "last_name": ("last name", "lastname", "family name", "surname", "legal last name"),
+    "full_name": ("full name", "name", "legal name", "legal first and last name", "first and last name"),
     "email": ("email", "e-mail", "email address"),
     "phone": ("phone", "mobile", "telephone", "phone number"),
-    "linkedin": ("linkedin", "linkedin url", "linkedin profile"),
-    "github": ("github", "github url", "portfolio github"),
+    "linkedin": ("linkedin", "linkedin url", "linkedin profile", "linkedin profile url"),
+    "github": ("github", "github url", "portfolio github", "github profile", "github or personal website"),
     "website": ("website", "portfolio", "personal website", "portfolio url"),
     "location": ("location", "city", "current location", "where are you based"),
     "graduation": ("graduation", "grad date", "expected graduation"),
@@ -393,6 +393,7 @@ def fill_greenhouse_application(
     keep_open_seconds: int | None = None,
     apply_url_override: str | None = None,
     preview_token: str | None = None,
+    submit: bool = False,
 ) -> dict[str, Any]:
     """
     Open the job/apply URL, detect text inputs/textareas by label heuristics,
@@ -409,7 +410,7 @@ def fill_greenhouse_application(
     if preview_token is not None:
         if dry_run or headless is not False or apply_url_override:
             raise GreenhouseFillError("Open the reviewed application in a visible browser using its saved URL.")
-        return _fill_reviewed_application(job_id, preview_token, keep_open_seconds)
+        return _fill_reviewed_application(job_id, preview_token, keep_open_seconds, submit=submit)
 
     with session_scope() as session:
         job = session.get(Job, job_id)
@@ -636,6 +637,29 @@ _PROFILE_FIELDS = {
 _PROFILE_FIELDS["linkedin profile write n a if you don t have one"] = "linkedin"
 
 
+_SEASONS = {1: "winter", 2: "winter", 3: "spring", 4: "spring", 5: "spring", 6: "summer", 7: "summer",
+            8: "summer", 9: "fall", 10: "fall", 11: "fall", 12: "winter"}
+_MONTHS = {m.casefold(): i for i, m in enumerate(
+    "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(), start=1)}
+
+
+def _graduation_choice(graduation: str | None, choices: list[str]) -> str | None:
+    """'May 2027' picks 'Spring 2027' (or a choice naming May 2027) from the form's options."""
+    m = re.search(r"([A-Za-z]{3})[a-z]*\.?\s+(\d{4})", graduation or "")
+    if not m or m.group(1).casefold() not in _MONTHS:
+        return None
+    month, year = _MONTHS[m.group(1).casefold()], m.group(2)
+    season = _SEASONS[month]
+    hits = [c for c in choices if year in c and (season in c.casefold() or m.group(1).casefold() in c.casefold())]
+    return hits[0] if len(hits) == 1 else None
+
+
+def _control_kind(field: dict[str, Any]) -> str:
+    """Text-like inputs share one kind; choices (radio, yes/no, select) are another."""
+    kind = str(field.get("type") or "text")
+    return "text" if kind in {"text", "tel", "email", "url", "textarea", "number"} else kind
+
+
 def plan_application_fields(
     fields: list[dict[str, Any]],
     values: dict[str, str],
@@ -655,7 +679,9 @@ def plan_application_fields(
             drafts.setdefault(question, set()).add(value)
     plan: list[dict[str, Any]] = []
     groups: dict[str, dict[str, Any]] = {}
-    label_counts = Counter(_preview_key(str(f.get("label") or "")) for f in fields if not f.get("group"))
+    label_counts = Counter(
+        (_preview_key(str(f.get("label") or "")), _control_kind(f)) for f in fields if not f.get("group")
+    )
     for field in fields:
         label = str(field.get("group") or field.get("label") or "Unlabeled field").strip()
         kind = "checkbox_group" if field.get("group") else str(field.get("type") or "text")
@@ -669,7 +695,8 @@ def plan_application_fields(
         source = None
         reason = None
         status = "needs_input" if required else "optional_blank"
-        confirmed_value = (confirmed or {}).get(key) if label_counts[key] <= 1 else None
+        repeated = label_counts[(key, _control_kind(field))] > 1
+        confirmed_value = (confirmed or {}).get(key) if not repeated else None
         if confirmed_value and (not choices or confirmed_value in choices) and kind != "file":
             value, source, status = confirmed_value, "Your answer for this role", "proposed"
         elif is_sensitive_legal_question(label) or is_candidate_only_question(label) or is_location_question(label):
@@ -687,6 +714,8 @@ def plan_application_fields(
                 reason = "Choose the file to attach."
         elif field.get("combobox") or kind in {"checkbox_group", "yes_no", "checkbox"}:
             reason = "Choose the answer in the employer form."
+        elif "graduation" in key and choices and (season := _graduation_choice(values.get("graduation"), choices)):
+            value, source, status = season, "Candidate profile", "proposed"
         elif key.startswith("start date") or key.startswith("end date"):
             reason = "Enter the date for this education or employment entry."
         elif key.startswith("preferred name"):
@@ -696,7 +725,9 @@ def plan_application_fields(
         else:
             profile_key = _PROFILE_FIELDS.get(key)
             draft_values = drafts.get(key) or set()
-            if profile_key and values.get(profile_key):
+            if profile_key and values.get(profile_key) and (
+                _control_kind(field) == "text" or values[profile_key] in choices
+            ):
                 value, source = values[profile_key], "Candidate profile"
             elif kind == "textarea" and len(draft_values) == 1:
                 value, source = next(iter(draft_values)), "Saved draft"
@@ -706,7 +737,7 @@ def plan_application_fields(
             reason = "The proposed answer exceeds the form's character limit."
             value = source = None
             status = "needs_input" if required else "optional_blank"
-        manual = bool(field.get("combobox")) or label_counts[key] > 1 or kind == "checkbox"
+        manual = bool(field.get("combobox")) or repeated or kind == "checkbox"
         if manual and value:
             reason = "Enter this reviewed value in the employer form."
         row = {
@@ -812,24 +843,42 @@ def preview_application(job_id: str) -> dict[str, Any]:
     form = scrape_application_form(
         job_id=job_id, apply_url_override=url, use_drive=False, take_screenshot=False, persist=False,
     )
+    if not form["opened"]:
+        # Ashby sometimes renders no fields in a throwaway profile; the saved Chrome
+        # profile loads it. With apply_url_override, persist only picks the profile.
+        form = scrape_application_form(
+            job_id=job_id, apply_url_override=url, use_drive=False, take_screenshot=False, persist=True,
+        )
     if not form["opened"] or _posting_identity(form["url"]) != posting:
+        import logging
+
+        logging.getLogger(__name__).warning(
+            "preview not verified job=%s opened=%s url=%s expected=%s notes=%s",
+            job_id, form.get("opened"), form.get("url"), posting, form.get("notes"),
+        )
         raise GreenhouseFillError("The current employer form could not be verified. Open the apply link to review it.")
     plan, _ = _application_plan(job_id, form["url"], raw, answers, form["fields"])
     return plan
 
 
-def _fill_reviewed_application(job_id: str, token: str, keep_open_seconds: int | None) -> dict[str, Any]:
+def _fill_reviewed_application(
+    job_id: str, token: str, keep_open_seconds: int | None, *, submit: bool = False,
+) -> dict[str, Any]:
     if not _REVIEW_BROWSER.acquire(blocking=False):
         raise ApplicationPreviewChanged("Close the previous reviewed application window and try again.")
     result: Future[dict[str, Any]] = Future()
 
     def run() -> None:
         try:
-            _run_reviewed_browser(job_id, token, result, keep_open_seconds=keep_open_seconds)
+            _run_reviewed_browser(job_id, token, result, keep_open_seconds=keep_open_seconds, submit=submit)
         except ImportError:
             if not result.done():
                 result.set_exception(GreenhouseFillError("Patchright is unavailable in the OpenRole API."))
         except Exception as exc:
+            if not isinstance(exc, GreenhouseFillError):
+                import logging
+
+                logging.getLogger(__name__).exception("reviewed fill failed job=%s", job_id)
             if not result.done():
                 result.set_exception(
                     exc if isinstance(exc, GreenhouseFillError)
@@ -848,6 +897,7 @@ def _fill_reviewed_application(job_id: str, token: str, keep_open_seconds: int |
 
 def _run_reviewed_browser(
     job_id: str, token: str, result: Future[dict[str, Any]], *, keep_open_seconds: int | None,
+    submit: bool = False,
 ) -> None:
     from patchright.sync_api import sync_playwright
 
@@ -856,32 +906,62 @@ def _run_reviewed_browser(
 
     url, raw, answers = _application_review_inputs(job_id)
     expected = _posting_identity(url)
+    preferred = ashby_application_url(url) or url
     with sync_playwright() as p:
+        # A throwaway profile first; Ashby sometimes renders no fields there, so
+        # fall back to the saved Chrome profile before giving up.
+        for persistent in (False, None):
+            try:
+                browser = open_apply_browser(p, headless=False, persistent=persistent)
+            except RuntimeError as exc:
+                raise GreenhouseFillError("Chromium could not launch from the OpenRole API.") from exc
+            page = browser.page
+            try:
+                response = goto_resilient(page, preferred, attempts=2, timeout_ms=30_000)
+                if status_block(response_status(response), response_headers(response)):
+                    raise GreenhouseFillError("The employer blocked the browser. Open the application directly.")
+                if _posting_identity(page.url) != expected:
+                    raise ApplicationPreviewChanged("The employer posting changed. Open a new application preview.")
+                form = ensure_application_form(page, start_url=preferred)
+                if form["opened"] and _posting_identity(page.url) == expected:
+                    break
+                if persistent is None:
+                    raise ApplicationPreviewChanged("The employer form changed. Open a new application preview.")
+            except BaseException:
+                browser.close()
+                raise
+            browser.close()
         try:
-            browser = open_apply_browser(p, headless=False, persistent=False)
-        except RuntimeError as exc:
-            raise GreenhouseFillError("Chromium could not launch from the OpenRole API.") from exc
-        page = browser.page
-        try:
-            preferred = ashby_application_url(url) or url
-            response = goto_resilient(page, preferred, attempts=2, timeout_ms=30_000)
-            if status_block(response_status(response), response_headers(response)):
-                raise GreenhouseFillError("The employer blocked the browser. Open the application directly.")
-            if _posting_identity(page.url) != expected:
-                raise ApplicationPreviewChanged("The employer posting changed. Open a new application preview.")
-            form = ensure_application_form(page, start_url=preferred)
-            if not form["opened"] or _posting_identity(page.url) != expected:
-                raise ApplicationPreviewChanged("The employer form changed. Open a new application preview.")
             latest_url, raw, answers = _application_review_inputs(job_id)
             if _posting_identity(latest_url) != expected:
                 raise ApplicationPreviewChanged("The job's application link changed. Open a new preview.")
             plan, pdf = _application_plan(job_id, page.url, raw, answers, form["fields"])
             fields, uploaded = _apply_reviewed_plan(page, form["fields"], plan, token, pdf)
-            result.set_result(GreenhouseFillResult(
-                job_id=job_id, url=plan["url"], headless=False, filled_fields=fields, uploaded_resume=uploaded,
-                limitations=["Review the fields and resume in Chrome before you submit."],
-                status="filled_pending_review", submit_clicked=False,
-            ).to_dict())
+            blockers = submit_blockers(page, plan, fields, uploaded)
+            if raw.get("submit_unconfirmed") or raw.get("auto_submitted_at"):
+                blockers.append("Submit was already clicked for this role; check your email before trying again")
+            if submit and not blockers:
+                outcome = _guarded_submit(page, lambda: _reserve_submit(job_id))
+                if outcome["confirmed"]:
+                    _mark_applied(job_id)
+                else:
+                    _note_unconfirmed(job_id, outcome)
+                result.set_result(GreenhouseFillResult(
+                    job_id=job_id, url=plan["url"], headless=False, filled_fields=fields, uploaded_resume=uploaded,
+                    limitations=[outcome["note"]],
+                    status=("submitted" if outcome["confirmed"] else
+                            "submit_unconfirmed" if outcome["clicked"] else "filled_pending_review"),
+                    submit_clicked=outcome["clicked"],
+                ).to_dict())
+                keep_open_seconds = min(keep_open_seconds or 15, 15)
+            else:
+                notes = ["Review the fields and resume in Chrome before you submit."]
+                if submit:
+                    notes = ["Not submitted: " + "; ".join(blockers), *notes]
+                result.set_result(GreenhouseFillResult(
+                    job_id=job_id, url=plan["url"], headless=False, filled_fields=fields, uploaded_resume=uploaded,
+                    limitations=notes, status="filled_pending_review", submit_clicked=False,
+                ).to_dict())
             # The response is already visible in OpenRole. Keep the browser
             # available on this same thread until the user finishes reviewing.
             review_seconds = 2700 if keep_open_seconds is None else max(1, min(2700, keep_open_seconds))
@@ -891,6 +971,207 @@ def _run_reviewed_browser(
                 page.wait_for_timeout(1000)
         finally:
             browser.close()
+
+
+_CHALLENGE_JS = r"""() => {
+  const vis = (el) => { const r = el.getBoundingClientRect(); return r.width > 30 && r.height > 30
+    && getComputedStyle(el).visibility !== 'hidden'; };
+  return Array.from(document.querySelectorAll('iframe')).some((f) => vis(f) &&
+    /recaptcha\/api2\/bframe|hcaptcha|challenges\.cloudflare|turnstile|arkoselabs|funcaptcha/i.test(f.src || ''));
+}"""
+
+_INVALID_JS = """() => Array.from(document.querySelectorAll('input, textarea, select'))
+  .filter((el) => el.offsetParent !== null && el.type !== 'hidden' && el.willValidate && !el.checkValidity())
+  .map((el) => (el.getAttribute('aria-label') || el.name || el.id || el.type || '').slice(0, 60))"""
+
+_CONFIRM_RE = re.compile(
+    r"thank you for (?:applying|your application)|application (?:was |has been )?"
+    r"(?:submitted|received)|we(?:'|’)ve received your application|you(?:'|’)ve successfully submitted your application|"
+    r"your application is in[.!](?=\s|$)",
+    re.I,
+)
+_SUBMIT_ERROR_RE = re.compile(
+    r"(?:is|are) required|please (?:fill|complete|enter|select)|flagged as (?:possible )?spam|"
+    r"couldn(?:'|’)t submit|could not submit|something went wrong|try again",
+    re.I,
+)
+
+
+def submit_blockers(
+    page: Any, plan: dict[str, Any], filled: list[GreenhouseFilledField], uploaded: str | None,
+) -> list[str]:
+    """Reasons the guarded submit must not run. Empty list = safe to submit."""
+    blockers: list[str] = []
+    if plan.get("required_unanswered"):
+        blockers.append(f"{plan['required_unanswered']} required question(s) need your answer")
+    ok = {f.selector_hint for f in filled if f.filled}
+    missed = [r["label"] for r in plan["fields"]
+              if r.get("required") and r.get("status") != "attachment" and r["id"] not in ok]
+    if missed and not plan.get("required_unanswered"):
+        blockers.append("required fields not confirmed: " + ", ".join(m[:40] for m in missed[:4]))
+    if any(r.get("status") == "attachment" and r.get("required") for r in plan["fields"]) and not uploaded:
+        blockers.append("resume upload not confirmed")
+    if not any(r.get("status") == "attachment" for r in plan["fields"]) and plan.get("resume") is None:
+        if any("resume" in (r.get("label") or "").lower() or "cv" == (r.get("label") or "").lower()
+               for r in plan["fields"] if r.get("required")):
+            blockers.append("resume field could not be matched")
+    try:
+        if page.evaluate(_CHALLENGE_JS):
+            blockers.append("a CAPTCHA/bot check is showing (complete it yourself)")
+        invalid = page.evaluate(_INVALID_JS)
+        if invalid:
+            blockers.append("the form reports invalid fields: " + ", ".join(invalid[:4]))
+    except Exception:
+        blockers.append("could not verify the form state")
+    return blockers
+
+
+def _sibling_already_submitted(session: Any, job: Any) -> bool:
+    """Another saved copy of this role (same company and title, often another city) was
+    already applied to or has a submission attempt: never send a second application."""
+    from sqlalchemy import select
+
+    from openrole.agents.autopilot import _PAST_STATUSES, _role_key
+    from openrole.db.models import Job
+
+    key = _role_key(job.company_id, job.title)
+    if not key:
+        return False
+    for other in session.scalars(select(Job).where(Job.company_id == job.company_id, Job.id != job.id)):
+        if _role_key(other.company_id, other.title) != key:
+            continue
+        raw = other.raw_payload or {}
+        if (other.status in _PAST_STATUSES or raw.get("submit_unconfirmed") or raw.get("auto_submitted_at")
+                or (raw.get("tracker") or {}).get("application_submitted")):
+            return True
+    return False
+
+
+def _reserve_submit(job_id: str) -> bool:
+    """Persist the attempt before the click, including across restarts and workers."""
+    with session_scope() as session:
+        job = job_for_payload_update(session, job_id)
+        if job is None or job.status not in {"discovered", "reviewing"}:
+            return False
+        raw = dict(job.raw_payload or {})
+        if (raw.get("submit_unconfirmed") or raw.get("auto_submitted_at")
+                or (raw.get("tracker") or {}).get("application_submitted")):
+            return False
+        if _sibling_already_submitted(session, job):
+            return False
+        raw["submit_unconfirmed"] = {
+            "at": datetime.now(timezone.utc).isoformat(),
+            "note": "Submission attempt started. Verify with the employer before retrying.",
+        }
+        job.raw_payload = raw
+        return True
+
+
+def _guarded_submit(page: Any, reserve: Callable[[], bool]) -> dict[str, Any]:
+    """Click the form's single submit button, then wait for the employer's confirmation.
+
+    Watches the employer's POST responses and any error text while it waits, so an
+    unconfirmed click says whether the application ever reached the employer.
+    """
+    buttons = page.get_by_role("button", name=re.compile(r"^\s*submit(?: application)?\s*$", re.I))
+    visible = [b for b in buttons.all() if b.is_visible()]
+    if len(visible) != 1:
+        return {"clicked": False, "confirmed": False,
+                "note": f"Not submitted: expected one Submit button, found {len(visible)}."}
+    host = urlparse(page.url).hostname or ""
+    posts: list[dict[str, Any]] = []
+
+    def _on_response(response: Any) -> None:
+        try:
+            req = response.request
+            if req.method == "POST" and urlparse(response.url).hostname == host:
+                posts.append({"url": response.url[:160], "status": response.status})
+        except Exception:  # noqa: BLE001
+            pass
+
+    page.on("response", _on_response)
+    start_url = page.url
+    before = {m.group(0).casefold() for m in _CONFIRM_RE.finditer(page.inner_text("body", timeout=5000))}
+    if not reserve():
+        return {"clicked": False, "confirmed": False, "note": "This role is already tracked or has a submission attempt."}
+    visible[0].click(timeout=5000)
+    error = None
+    for _ in range(30):
+        page.wait_for_timeout(1000)
+        try:
+            text = page.inner_text("body", timeout=2000)
+        except Exception:  # noqa: BLE001
+            continue
+        fresh_receipt = any(m.group(0).casefold() not in before for m in _CONFIRM_RE.finditer(text))
+        if fresh_receipt and not _SUBMIT_ERROR_RE.search(text) and not page.evaluate(_CHALLENGE_JS):
+            return {"clicked": True, "confirmed": True, "note": "Submitted; the employer confirmed it.",
+                    "evidence": {"posts": posts}}
+        if page.evaluate(_CHALLENGE_JS):
+            return {"clicked": True, "confirmed": False, "evidence": {"posts": posts, **_submit_evidence(page)},
+                    "note": "Submit was clicked but a CAPTCHA appeared. Finish it in Chrome."}
+        if error is None and (m := _SUBMIT_ERROR_RE.search(text)):
+            error = m.group(0)
+    tail = f" The page said: “{error}”." if error else ""
+    sent = (" The page received a POST response (HTTP " + ", ".join(str(p["status"]) for p in posts[-3:]) + ")."
+            if posts else " No POST response was observed from the posting host.")
+    moved = " (the page changed)" if page.url != start_url else ""
+    return {"clicked": True, "confirmed": False, "evidence": {"posts": posts, **_submit_evidence(page)},
+            "note": f"Submit was clicked{moved} but no confirmation appeared in 30 s.{sent}{tail} Check Chrome/your email."}
+
+
+def _submit_evidence(page: Any) -> dict[str, Any]:
+    """What the page showed after an unconfirmed submit, so the user can check it."""
+    evidence: dict[str, Any] = {"url": page.url}
+    try:
+        evidence["text"] = " ".join(page.inner_text("body", timeout=2000).split())[-600:]
+    except Exception:  # noqa: BLE001
+        pass
+    return evidence
+
+
+def _note_unconfirmed(job_id: str, outcome: dict[str, Any]) -> None:
+    """Remember a clicked-but-unconfirmed submit so nothing clicks Submit on this role again."""
+    if not outcome.get("clicked"):
+        return
+    name = ""
+    with session_scope() as session:
+        job = job_for_payload_update(session, job_id)
+        if job is not None:
+            raw = dict(job.raw_payload or {})
+            raw["submit_unconfirmed"] = {
+                "at": datetime.now(timezone.utc).isoformat(),
+                "note": outcome.get("note"),
+                **(outcome.get("evidence") or {}),
+            }
+            job.raw_payload = raw
+            name = " · ".join(x for x in ((job.company.name if job.company else None), job.title) if x)
+    from openrole.notifications import notify
+
+    notify("submit_unconfirmed", f"Check your application: {name or job_id[:8]}",
+           f"{outcome.get('note') or 'Submit was clicked but no confirmation appeared.'} "
+           "Check your email, then mark it Applied or allow a new attempt.",
+           level="warn", job_id=job_id)
+
+
+def _mark_applied(job_id: str) -> None:
+    from openrole.db.repository import update_job_status
+
+    name = ""
+    with session_scope() as session:
+        job = job_for_payload_update(session, job_id)
+        if job is not None:
+            if job.status in {"discovered", "reviewing"}:
+                update_job_status(session, job_id, "applied")
+            raw = dict(job.raw_payload or {})
+            raw.pop("submit_unconfirmed", None)
+            raw["auto_submitted_at"] = datetime.now(timezone.utc).isoformat()
+            job.raw_payload = raw
+            name = " · ".join(x for x in ((job.company.name if job.company else None), job.title) if x)
+            session.commit()
+    from openrole.notifications import notify
+
+    notify("submitted", f"Applied: {name or job_id[:8]}", "The employer confirmed your application.",
+           level="ok", job_id=job_id)
 
 
 def _apply_reviewed_plan(

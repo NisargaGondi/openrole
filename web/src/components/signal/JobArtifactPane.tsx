@@ -32,8 +32,6 @@ import {
   JOB_ARTIFACTS,
   artifactAvailable,
   normalizeArtifactKey,
-  tailoredDocumentCacheKey,
-  tailoredDocumentHref,
   type JobArtifactKey,
 } from "@/lib/jobArtifacts";
 import { ResizableCard } from "@/components/signal/ResizableCard";
@@ -832,83 +830,21 @@ function ResumeArtifact({
         </div>
       </div>
       <div className="border-t border-slate-200/60 pt-5 dark:border-slate-700/60">
-        <ResumeComparePanel job={job} onRefresh={onRefresh} onLog={onLog} />
+        <ResumeComparePanel key={job.id} job={job} onRefresh={onRefresh} onLog={onLog} />
       </div>
-      <DocumentsArtifact job={job} onRefresh={onRefresh} onLog={onLog} />
+      <DocumentsArtifact job={job} />
     </div>
   );
 }
 
-function DocumentsArtifact({
-  job,
-  onRefresh,
-  onLog,
-}: {
-  job: JobDetail["job"];
-  onRefresh: () => void;
-  onLog: (m: string) => void;
-}) {
-  const [busy, setBusy] = useState(false);
-  const docs = job.documents;
-  const pdf = docs?.tailored_pdf_path;
-  const html = docs?.html_path;
-  const docCache = tailoredDocumentCacheKey(job);
-
-  const tailor = async () => {
-    setBusy(true);
-    onLog("Building a tailored CV…");
-    try {
-      await api.tailorPdf(job.id);
-      onLog("Tailored CV ready");
-      onRefresh();
-    } catch (e) {
-      onLog(String(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-
+/** Cover letter, when one was generated. The tailored resume lives in ResumeComparePanel. */
+function DocumentsArtifact({ job }: { job: JobDetail["job"] }) {
+  const letter = job.documents?.cover_letter_text;
+  if (!letter) return null;
   return (
-    <div className="space-y-4">
-      <div className="glass-nested rounded-2xl p-4">
-        <p className="text-sm font-semibold text-heading">Tailored CV</p>
-        <p className="mt-1 text-xs text-muted">
-          Rewritten for this role using only facts from your resume. It never adds claims.
-        </p>
-        <div className="mt-3 flex flex-wrap gap-2">
-          <Button size="sm" onClick={tailor} loading={busy}>
-            {busy ? "Building…" : pdf || html ? "Rebuild CV" : "Build CV"}
-          </Button>
-          {pdf ? (
-            <a
-              href={tailoredDocumentHref(job.id, "pdf", docCache)}
-              target="_blank"
-              rel="noreferrer"
-              className={LINK_BUTTON_SM}
-            >
-              <ExternalLink className="h-3.5 w-3.5" aria-hidden /> Open PDF
-            </a>
-          ) : null}
-          {html ? (
-            <a
-              href={tailoredDocumentHref(job.id, "html", docCache)}
-              target="_blank"
-              rel="noreferrer"
-              className={LINK_BUTTON_SM}
-            >
-              <ExternalLink className="h-3.5 w-3.5" aria-hidden /> Open web version
-            </a>
-          ) : null}
-        </div>
-      </div>
-      {docs?.cover_letter_text ? (
-        <div className="glass-nested rounded-2xl p-4">
-          <p className="mb-2 text-sm font-semibold text-heading">Cover letter</p>
-          <pre className="whitespace-pre-wrap font-sans text-xs leading-relaxed text-body">
-            {docs.cover_letter_text}
-          </pre>
-        </div>
-      ) : null}
+    <div className="glass-nested rounded-2xl p-4">
+      <p className="mb-2 text-sm font-semibold text-heading">Cover letter</p>
+      <pre className="whitespace-pre-wrap font-sans text-xs leading-relaxed text-body">{letter}</pre>
     </div>
   );
 }

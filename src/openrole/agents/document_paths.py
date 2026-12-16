@@ -104,21 +104,23 @@ def ensure_tailored_pdf_synced(payload: dict[str, Any] | None) -> Path | None:
     return pdf_path if pdf_path.is_file() else None
 
 
-def resolve_job_pdf_path(payload: dict[str, Any] | None) -> Path | None:
+def resolve_job_pdf_path(payload: dict[str, Any] | None, *, require_rewrite: bool = False) -> Path | None:
     """Prefer Path A PDF aligned with resolved HTML stem."""
     payload = payload or {}
     docs = payload.get("documents") if isinstance(payload.get("documents"), dict) else {}
     apply = payload.get("apply_resume") if isinstance(payload.get("apply_resume"), dict) else {}
-    updated = apply.get("updated") if isinstance(apply.get("updated"), dict) else {}
+    blocked = (apply.get("cursor_rewrite") or {}).get("status") == "needs_review"
+    # A rewrite the fact check blocked must never be handed to the form filler.
+    updated = apply.get("updated") if isinstance(apply.get("updated"), dict) and not blocked else {}
 
     candidates: list[str] = []
-    stem = apply.get("file_stem") or docs.get("apply_file_stem")
+    stem = None if blocked else apply.get("file_stem") or docs.get("apply_file_stem")
     if stem and docs.get("tailored_pdf_path"):
         parent = Path(str(docs["tailored_pdf_path"])).parent
         candidates.append(str(parent / f"{stem}.pdf"))
     if updated.get("pdf_path"):
-        candidates.append(str(updated["pdf_path"]))
-    if docs.get("tailored_pdf_path"):
+        candidates.insert(0, str(updated["pdf_path"]))
+    if not require_rewrite and docs.get("tailored_pdf_path"):
         candidates.append(str(docs["tailored_pdf_path"]))
 
     seen: set[str] = set()

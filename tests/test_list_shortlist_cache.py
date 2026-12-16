@@ -23,7 +23,9 @@ def test_cached_status_matches_a_fresh_assessment_and_follows_every_input(monkey
         return real(**kw)
 
     monkeypatch.setattr("openrole.agents.shortlist.assess_shortlist", counting)
-    serialize._SHORTLIST_CACHE.clear()
+    from openrole.agents import shortlist
+
+    shortlist._ASSESS_CACHE.clear()
     text = "<p>Build ML systems. BS or MS in Computer Science.</p>" * 30
     job, raw = _job(text), {"source_job_description": text, "source_job_employer_verified": True}
 

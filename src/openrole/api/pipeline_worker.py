@@ -7,6 +7,7 @@ import threading
 import time
 from datetime import datetime, timezone
 from queue import Empty, Queue
+from typing import Any
 from uuid import uuid4
 
 from openrole.agents.pipeline_progress import merge_stream_logs, stamp
@@ -43,7 +44,18 @@ _INFO_WARNING_PREFIXES = (
     "GitHub profile fetch failed",
     "Dropped ",
     "Personal website fetch failed",
+    "Department filter:",
+    "City-strict mode:",
+    "Tavily [",
+    "Tavily total:",
+    "Apollo not configured",
+    "CareerShift added",
+    "CareerShift returned no valid contacts",
+    "CareerShift validation rejected",
+    "Location backfill:",
 )
+# Informational lines that name the company first ("acme.ai does not receive mail ...").
+_INFO_WARNING_PARTS = ("does not receive mail",)
 
 
 def _accumulate(acc: dict, node_name: str, update: dict) -> None:
@@ -65,10 +77,47 @@ def _accumulate(acc: dict, node_name: str, update: dict) -> None:
 
 
 def real_warnings(warnings: list) -> list:
-    return [w for w in warnings or [] if not str(w).startswith(_INFO_WARNING_PREFIXES)]
+    return [
+        w for w in warnings or []
+        if not str(w).startswith(_INFO_WARNING_PREFIXES) and not any(p in str(w) for p in _INFO_WARNING_PARTS)
+    ]
 
 _lock = threading.Lock()
-_queues: dict[str, Queue] = {}
+class _Broadcast:
+    """One run's events, copied to every viewer.
+
+    A double-click or a second tab used to read from the same queue, so the
+    events were split between them and one viewer never saw "done". Each
+    viewer now gets its own queue, starting with everything sent so far.
+    """
+
+    _HISTORY = 400
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._subs: list[Queue] = []
+        self._history: list[Any] = []
+
+    def put(self, item: Any) -> None:
+        with self._lock:
+            self._history.append(item)
+            if len(self._history) > self._HISTORY:
+                # Keep the first events (start) and the latest ones.
+                del self._history[1:-(self._HISTORY - 1)]
+            subs = list(self._subs)
+        for sub in subs:
+            sub.put(item)
+
+    def subscribe(self) -> Queue:
+        sub: Queue = Queue()
+        with self._lock:
+            for item in self._history:
+                sub.put(item)
+            self._subs.append(sub)
+        return sub
+
+
+_queues: dict[str, _Broadcast] = {}
 _threads: dict[str, threading.Thread] = {}
 
 
@@ -131,7 +180,7 @@ def ensure_pipeline_thread(
         if job_id in _queues and _threads.get(job_id, threading.Thread()).is_alive():
             if retry_attempt_id:
                 raise PipelineRetryConflict("Preparation is already running for this role.")
-            return _queues[job_id]
+            return _queues[job_id].subscribe()
         if is_running(job_id):
             if retry_attempt_id:
                 raise PipelineRetryConflict("This role already has work in progress.")
@@ -183,7 +232,7 @@ def ensure_pipeline_thread(
             attempt["retry_of"] = retry_attempt_id
         if not record_pipeline_attempt(job_id, attempt, new=True, replaces=retry_attempt_id):
             raise PipelineRetryConflict("This attempt has changed or the job is gone.")
-        q: Queue = Queue()
+        q = _Broadcast()
         _queues[job_id] = q
         start_run(job_id, step=step, company=company, role=role)
         update_run_phase(job_id, phase="Starting…")
@@ -361,6 +410,16 @@ def ensure_pipeline_thread(
                     })
                 except Exception as exc:
                     _log(f"Could not save pipeline status: {exc}", level="warn", icon="alert")
+                promoted = False
+                try:
+                    from openrole.db.repository import sync_ready_to_apply
+
+                    if sync_ready_to_apply(job_id) == "reviewing":
+                        promoted = True
+                        _log("Ready to apply: resume and answers are prepared", level="ok", icon="check")
+                except Exception as exc:
+                    _log(f"Could not update the role's stage: {exc}", level="warn", icon="alert")
+                _notify_finished(job_id, company, role, attempt_status, terminal_event, promoted)
                 from openrole.graph.pipeline_runner import release_thread
 
                 release_thread(thread_id)
@@ -372,10 +431,37 @@ def ensure_pipeline_thread(
                         q.put(terminal_event)
                     q.put(_DONE)
 
+        viewer = q.subscribe()
         t = threading.Thread(target=worker, name=f"pipeline-{job_id[:8]}", daemon=True)
         _threads[job_id] = t
         t.start()
-        return q
+        return viewer
+
+
+def _notify_finished(job_id: str, company: str | None, role: str | None, status: str,
+                     event: dict | None, promoted: bool) -> None:
+    """One bell notice per run: done, ready, stopped by a dealbreaker, or failed."""
+    from openrole.notifications import notify
+
+    name = " · ".join(x for x in (company, role) if x) or job_id[:8]
+    event = event or {}
+    if status == "cancelled":
+        notify("pipeline_paused", f"Paused: {name}",
+               "Finished steps are kept. Run the pipeline again to continue.", job_id=job_id)
+    elif promoted:
+        notify("ready_to_apply", f"Ready to apply: {name}",
+               "Tailored resume and drafted answers are ready. Review them in Apply.", level="ok", job_id=job_id)
+    elif event.get("type") == "error" or status == "failed":
+        problems = [str(x) for x in (event.get("errors") or [])]
+        problems += [str(w) for w in (event.get("warnings") or []) if str(w).startswith("Application package:")]
+        detail = "; ".join(problems)[:400] or str(event.get("message") or "")[:400]
+        notify("pipeline_failed", f"Pipeline needs attention: {name}", detail, level="err", job_id=job_id)
+    elif event.get("stop_reason"):
+        notify("pipeline_stopped", f"Pipeline stopped: {name}", str(event["stop_reason"])[:400],
+               level="warn", job_id=job_id)
+    elif event.get("type") == "done":
+        notify("pipeline_done", f"Pipeline finished: {name}", str(event.get("message") or "")[:400],
+               level="ok", job_id=job_id)
 
 
 def iter_sse_events(q: Queue, *, job_id: str) -> list[dict]:

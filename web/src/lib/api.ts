@@ -177,7 +177,14 @@ export type DailyDigest = {
       possible?: InboxItem[];
       bounces?: number;
     };
-    ready?: DailyStep & { count?: number; new_count?: number; held_count?: number; roles?: DailyRole[] };
+    ready?: DailyStep & {
+      count?: number;
+      new_count?: number;
+      held_count?: number;
+      roles?: DailyRole[];
+      /** Roles in Ready to apply (tailored resume + drafted answers). */
+      ready_to_apply?: number;
+    };
     interviews?: DailyStep & {
       prepared?: { job_id: string; company: string | null; title: string | null; stage: string; next_stage?: string }[];
       pending?: number;
@@ -340,7 +347,7 @@ async function requestBrowser<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const JOB_STATUSES = [
   { value: "discovered", label: "Discovered" },
-  { value: "reviewing", label: "Researching" },
+  { value: "reviewing", label: "Ready to apply" },
   { value: "applied", label: "Applied" },
   { value: "assessment", label: "Assessment" },
   { value: "interviewing", label: "Interviewing" },
@@ -367,6 +374,18 @@ export const api = {
     request<{ job: import("./types").Job }>(`/api/jobs/${id}/status`, {
       method: "PATCH",
       body: JSON.stringify({ status }),
+    }),
+  resolveSubmission: (id: string, outcome: "applied" | "not_submitted") =>
+    request<{ job: import("./types").Job }>(`/api/jobs/${id}/submission`, {
+      method: "POST",
+      body: JSON.stringify({ outcome }),
+    }),
+  notifications: (limit = 30) =>
+    request<{ items: import("./types").AppNotification[]; unread: number }>(`/api/notifications?limit=${limit}`),
+  markNotificationsRead: (uptoId?: number) =>
+    request<{ marked: number }>("/api/notifications/read", {
+      method: "POST",
+      body: JSON.stringify({ upto_id: uptoId ?? null }),
     }),
   updateJobKanbanColumn: (id: string, column: string) =>
     request<{ job: import("./types").Job }>(`/api/jobs/${id}/kanban`, {
@@ -492,7 +511,7 @@ export const api = {
   importInbox: (keys: string[] | null) =>
     request<{ created: { job_id: string; company: string; title: string; status: string }[]; remaining: number; status: InboxStatus }>(
       "/api/inbox/import",
-      { method: "POST", body: JSON.stringify({ keys }) },
+      { method: "POST", body: JSON.stringify(keys === null ? { all: true } : { keys }) },
     ),
   daily: () => request<DailyStatus>("/api/daily"),
   runDaily: (skipScout = false) =>

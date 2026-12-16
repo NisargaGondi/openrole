@@ -34,7 +34,7 @@ class JobStatus(str, enum.Enum):
 
 JOB_STATUS_LABELS: dict[str, str] = {
     JobStatus.DISCOVERED.value: "Discovered",
-    JobStatus.REVIEWING.value: "Researching",
+    JobStatus.REVIEWING.value: "Ready to apply",
     JobStatus.APPLIED.value: "Applied",
     JobStatus.ASSESSMENT.value: "Assessment",
     JobStatus.INTERVIEWING.value: "Interview",
@@ -198,3 +198,23 @@ class UsageEvent(Base):
     est_cost_usd: Mapped[float] = mapped_column(default=0.0)
     detail: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Notification(Base):
+    """Something finished or needs the user: shown in the bell, kept across restarts.
+
+    Written by the API and by the scheduled daily run (a separate process), so
+    it lives in the database rather than in memory.
+    """
+
+    __tablename__ = "notifications"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    kind: Mapped[str] = mapped_column(String(40), index=True)
+    level: Mapped[str] = mapped_column(String(10), default="info")
+    title: Mapped[str] = mapped_column(String(200))
+    body: Mapped[str | None] = mapped_column(Text)
+    job_id: Mapped[str | None] = mapped_column(String(36), index=True)
+    link: Mapped[str | None] = mapped_column(String(300))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

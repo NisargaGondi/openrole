@@ -1,13 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import Link from "next/link";
 import { Bell, CircleAlert, CircleCheck, Circle, Loader2, RefreshCw, TriangleAlert } from "lucide-react";
 import { api } from "@/lib/api";
 import { usePipelineRun } from "@/components/signal/PipelineRunProvider";
 import { pipelineStageLabel } from "@/lib/pipelineRun";
-import { loadLiveUpdatePrefs, loadNotifSeenId, markNotifsSeen } from "@/lib/uiPrefs";
-import type { ActivityLine } from "@/lib/types";
+import type { AppNotification } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useVisibleInterval } from "@/lib/useVisibleInterval";
 import { Button, EmptyState, Skeleton } from "@/components/signal/ui";
@@ -19,8 +18,6 @@ export const NAV_ICON_BUTTON = cn(
   "focus-visible:ring-2 focus-visible:ring-sky-500/40 dark:hover:bg-white/[0.08]",
 );
 
-const noopSubscribe = () => () => {};
-
 function LineIcon({ level }: { level: string }) {
   if (level === "ok") return <CircleCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-500" aria-label="Done" />;
   if (level === "err") return <CircleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-500" aria-label="Error" />;
@@ -28,18 +25,20 @@ function LineIcon({ level }: { level: string }) {
   return <Circle className="mt-1 h-2.5 w-2.5 shrink-0 fill-sky-400/40 text-sky-400" aria-hidden />;
 }
 
+function ago(iso: string | null): string {
+  if (!iso) return "";
+  const secs = Math.max(0, (Date.now() - Date.parse(iso)) / 1000);
+  if (secs < 60) return "just now";
+  if (secs < 3600) return `${Math.floor(secs / 60)} min ago`;
+  if (secs < 86400) return `${Math.floor(secs / 3600)} h ago`;
+  return `${Math.floor(secs / 86400)} d ago`;
+}
+
 export function NotificationsPanel() {
   const [open, setOpen] = useState(false);
-  const [lines, setLines] = useState<ActivityLine[]>([]);
+  const [items, setItems] = useState<AppNotification[]>([]);
+  const [unreadCount, setUnreadCount] = useState(0);
   const [loaded, setLoaded] = useState(false);
-  const storedSeenId = useSyncExternalStore(noopSubscribe, loadNotifSeenId, () => 0);
-  const [seenOverride, setSeenOverride] = useState<number | null>(null);
-  const seenId = seenOverride ?? storedSeenId;
-  const pollActivity = useSyncExternalStore(
-    noopSubscribe,
-    () => loadLiveUpdatePrefs().pollActivity,
-    () => false,
-  );
   const [loadError, setLoadError] = useState<string | null>(null);
   const ref = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
@@ -48,12 +47,13 @@ export function NotificationsPanel() {
 
   const refresh = useCallback(() => {
     api
-      .activity()
-      .then((a) => {
-        setLines(a.lines.slice(-8).reverse());
+      .notifications(20)
+      .then((n) => {
+        setItems(n.items);
+        setUnreadCount(n.unread);
         setLoadError(null);
       })
-      .catch((e) => setLoadError(e instanceof Error ? e.message : "Activity unavailable"))
+      .catch((e) => setLoadError(e instanceof Error ? e.message : "Notifications unavailable"))
       .finally(() => setLoaded(true));
   }, []);
 
@@ -61,7 +61,8 @@ export function NotificationsPanel() {
     refresh();
   }, [refresh]);
 
-  useVisibleInterval(refresh, 10000, open || pollActivity);
+  // Cheap database read: keep the badge current even when the panel is closed.
+  useVisibleInterval(refresh, open ? 10000 : 30000, true);
 
   useEffect(() => {
     if (!open) return;
@@ -82,23 +83,25 @@ export function NotificationsPanel() {
     };
   }, [open]);
 
-  const unreadLines = lines.filter(
-    (l) => (l.level === "info" || l.level === "ok") && typeof l.id === "number" && l.id > seenId,
-  );
-  const unread = activeRuns.length + unreadLines.length;
+  const unread = activeRuns.length + unreadCount;
 
   const openPanel = () => {
     const next = !open;
     setOpen(next);
     if (next) {
-      refresh();
-      const maxId = lines.reduce((m, l) => (typeof l.id === "number" ? Math.max(m, l.id) : m), seenId);
-      markNotifsSeen(maxId);
-      setSeenOverride(maxId);
+      const maxId = items.reduce((m, n) => Math.max(m, n.id), 0);
+      if (unreadCount && maxId) {
+        api
+          .markNotificationsRead(maxId)
+          .then(refresh)
+          .catch(() => undefined);
+      } else {
+        refresh();
+      }
     }
   };
 
-  const empty = !activeRuns.length && lines.length === 0;
+  const empty = !activeRuns.length && items.length === 0;
 
   return (
     <div className="relative" ref={ref}>
@@ -139,9 +142,7 @@ export function NotificationsPanel() {
             <div className="min-w-0">
               <p className="text-sm font-semibold text-heading">Notifications</p>
               <p className="mt-0.5 text-[11px] text-muted">
-                {pollActivity
-                  ? "Live updates are on."
-                  : "Live updates are off. Turn them on from Jobs or Settings."}
+                Finished runs, roles ready to apply, Scout, Gmail and the daily routine.
               </p>
             </div>
           </div>
@@ -165,23 +166,45 @@ export function NotificationsPanel() {
                 </div>
               </li>
             ))}
-            {lines.map((line) => (
-              <li key={line.id} className="flex gap-2.5 rounded-xl px-3 py-2 hover:bg-slate-500/[0.06]">
-                <LineIcon level={line.level} />
-                <div className="min-w-0 flex-1">
-                  <p
-                    className={cn(
-                      "line-clamp-2 text-xs",
-                      line.level === "err" ? "text-rose-700 dark:text-rose-300" : "text-body",
-                    )}
-                    title={line.message}
-                  >
-                    {line.message}
-                  </p>
-                  <p className="mt-0.5 text-[11px] tabular-nums text-muted">{line.ago}</p>
-                </div>
-              </li>
-            ))}
+            {items.map((n) => {
+              const body = (
+                <>
+                  <LineIcon level={n.level} />
+                  <div className="min-w-0 flex-1">
+                    <p
+                      className={cn(
+                        "text-xs font-medium",
+                        n.level === "err" ? "text-rose-700 dark:text-rose-300" : "text-heading",
+                      )}
+                    >
+                      {n.title}
+                    </p>
+                    {n.body ? (
+                      <p className="mt-0.5 line-clamp-2 text-[11px] text-body" title={n.body}>
+                        {n.body}
+                      </p>
+                    ) : null}
+                    <p className="mt-0.5 text-[11px] tabular-nums text-muted">{ago(n.created_at)}</p>
+                  </div>
+                  {!n.read ? <span aria-label="New" className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-sky-500" /> : null}
+                </>
+              );
+              return (
+                <li key={n.id}>
+                  {n.link ? (
+                    <Link
+                      href={n.link}
+                      onClick={() => setOpen(false)}
+                      className="flex gap-2.5 rounded-xl px-3 py-2 outline-none hover:bg-slate-500/[0.06] focus-visible:ring-2 focus-visible:ring-sky-500/40"
+                    >
+                      {body}
+                    </Link>
+                  ) : (
+                    <div className="flex gap-2.5 rounded-xl px-3 py-2">{body}</div>
+                  )}
+                </li>
+              );
+            })}
             {empty && !loaded ? (
               <li aria-hidden className="space-y-3 px-3 py-3">
                 {[0, 1, 2].map((i) => (
@@ -201,7 +224,7 @@ export function NotificationsPanel() {
                   <EmptyState
                     className="py-8"
                     icon={<CircleAlert className="h-4 w-4" />}
-                    title="Couldn't load activity"
+                    title="Couldn't load notifications"
                     description={loadError}
                     action={
                       <Button size="sm" icon={<RefreshCw className="h-3.5 w-3.5" />} onClick={refresh}>
@@ -213,8 +236,8 @@ export function NotificationsPanel() {
                   <EmptyState
                     className="py-8"
                     icon={<Bell className="h-4 w-4" />}
-                    title="No recent activity"
-                    description="Pipeline runs, Scout results and inbox updates show up here."
+                    title="Nothing new"
+                    description="Finished pipelines, Scout results, Gmail checks and the daily routine show up here."
                   />
                 )}
               </li>

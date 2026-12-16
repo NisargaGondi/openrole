@@ -17,6 +17,12 @@ export type PipelineStreamOpts = {
   resume_label?: string;
   resume_labels?: string[];
   auto_approve?: boolean;
+  /** Check the posting is live and score it first. */
+  run_qualify?: boolean;
+  /** Read the application form and draft answers (never submits). */
+  run_application_prep?: boolean;
+  /** Continue past dealbreakers; the choice is saved on the role. */
+  override_hard_stops?: boolean;
 };
 
 export type PipelineProgress = {
@@ -50,6 +56,7 @@ export function remainingPipelineOpts(
   const run_people = pipeline.people !== "done";
   const run_research = pipeline.research !== "done";
   const run_outreach = pipeline.outreach !== "done";
+  // "review" (fact check flagged the tailored resume) runs the rewrite again.
   const run_resume = includeResume && pipeline.apply !== "done";
   const qualifyDone = pipeline.qualify === "done";
   const ssePending = run_people || run_research || run_outreach || run_resume;
@@ -61,6 +68,8 @@ export function remainingPipelineOpts(
   }
 
   return {
+    run_qualify: !qualifyDone,
+    run_application_prep: applyAssistPending,
     run_people,
     run_research,
     run_outreach,
@@ -90,21 +99,21 @@ export function remainingStepKeys(
 }
 
 /** Student-facing primary CTA — one next step, never a → chain. */
+const STEP_ACTIONS: Record<string, string> = {
+  qualify: "Qualify",
+  people: "Find people",
+  research: "Research people",
+  outreach: "Draft outreach",
+  apply: "Tailor resume",
+  apply_assist: "Prepare application",
+};
+
+/** One clear action: the step's verb when one step is left, otherwise "Run pipeline". */
 export function pipelineCtaLabel(pipeline: PipelineProgress, includeResume = true): string {
   const keys = remainingStepKeys(pipeline, includeResume);
   if (!keys.length) return "Pipeline complete";
-  if (keys[0] === "qualify" && keys.length === 1) return "Qualify first";
-  if (keys[0] === "apply_assist" && keys.length === 1) return "Finish apply";
-  // Full early pipeline still pending → one clear action
-  const sseKeys = keys.filter((k) => k !== "apply_assist" && k !== "qualify");
-  if (
-    keys[0] === "qualify" ||
-    (keys[0] === "people" && sseKeys.length >= 3)
-  ) {
-    return "Run pipeline";
-  }
-  const next = STEP_LABELS[keys[0]] ?? keys[0];
-  return `Continue ${next.toLowerCase()}`;
+  if (keys.length === 1) return STEP_ACTIONS[keys[0]] ?? "Run pipeline";
+  return "Run pipeline";
 }
 
 export function describeRemainingSteps(pipeline: PipelineProgress, includeResume = true): string {
@@ -116,7 +125,14 @@ export function describeRemainingSteps(pipeline: PipelineProgress, includeResume
 /** True when there is at least one SSE stage left to run. */
 export function hasRemainingSseSteps(opts: PipelineStreamOpts | null): boolean {
   if (!opts) return false;
-  return Boolean(opts.run_people || opts.run_research || opts.run_outreach || opts.run_resume);
+  return Boolean(
+    opts.run_people ||
+      opts.run_research ||
+      opts.run_outreach ||
+      opts.run_resume ||
+      opts.run_qualify ||
+      opts.run_application_prep,
+  );
 }
 
 export function streamPipeline(
@@ -130,6 +146,9 @@ export function streamPipeline(
   if (opts.run_outreach) q.set("run_outreach", "true");
   if (opts.run_resume) q.set("run_resume", "true");
   if (opts.auto_approve) q.set("auto_approve", "true");
+  if (opts.run_qualify) q.set("run_qualify", "true");
+  if (opts.run_application_prep) q.set("run_application_prep", "true");
+  if (opts.override_hard_stops) q.set("override_hard_stops", "true");
   if (opts.resume_labels?.length) {
     q.set("resume_labels", opts.resume_labels.join(","));
   } else if (opts.resume_label) {

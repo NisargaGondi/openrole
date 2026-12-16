@@ -132,7 +132,11 @@ def evaluate_job_endpoint(body: EvaluateRequest):
                     if "browser_disabled" in reason or "linkedin.com" in url.lower():
                         use_browser = True
             run_liveness_for_job(body.job_id, use_browser=use_browser)
-        return evaluate_job(body.job_id, override_hard_stops=body.override_hard_stops)
+        from openrole.db.repository import sync_ready_to_apply
+
+        result = evaluate_job(body.job_id, override_hard_stops=body.override_hard_stops)
+        sync_ready_to_apply(body.job_id)
+        return result
     except JobEvaluateError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -142,12 +146,16 @@ def tailor_pdf_endpoint(body: TailorPdfRequest):
     """Skill-gap + fact-gated tailored CV HTML/PDF under data/documents/{job_id}/."""
     from openrole.agents.document_factory import DocumentFactoryError, tailor_documents_for_job
 
+    from openrole.db.repository import sync_ready_to_apply
+
     try:
-        return tailor_documents_for_job(
+        result = tailor_documents_for_job(
             body.job_id,
             include_cover=body.include_cover,
             skip_pdf=body.skip_pdf,
         )
+        sync_ready_to_apply(body.job_id)
+        return result
     except DocumentFactoryError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -293,10 +301,13 @@ def clear_deep_tailor_endpoint(body: DeepTailorRequest):
 def queue_cursor_rewrite_endpoint(body: DeepTailorRequest):
     """Queue a Profile-revamp Cursor rewrite (does not run the broken auto HTML dump)."""
     from openrole.agents.cursor_rewrite import CursorRewriteError, queue_cursor_rewrite
+    from openrole.agents.deep_tailor import DeepTailorError
     from openrole.api.activity_store import log as act_log
 
     try:
         entry = queue_cursor_rewrite(body.job_id)
+    except DeepTailorError as exc:
+        raise HTTPException(status_code=404 if "not found" in str(exc).lower() else 400, detail=str(exc)) from exc
     except CursorRewriteError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     act_log(

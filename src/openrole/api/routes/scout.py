@@ -272,6 +272,9 @@ def scout_run(body: ScoutRunBody):
         )
     except Exception as exc:
         act_log(str(exc), level="err", icon="alert")
+        from openrole.notifications import notify
+
+        notify("scout_failed", "Scout failed", str(exc)[:400], level="err", link="/scout")
         raise HTTPException(500, str(exc)) from exc
 
     model = settings.ingestion_model_name().rsplit("/", 1)[-1]
@@ -282,4 +285,14 @@ def scout_run(body: ScoutRunBody):
         level="warn" if report.errors else "ok",
         icon="alert" if report.errors else "check",
     )
+    if not body.dry_run:
+        from openrole.notifications import notify
+
+        notify(
+            "scout_done",
+            f"Scout finished: {report.ingested_new} new {'role' if report.ingested_new == 1 else 'roles'}",
+            (f"{len(report.errors)} {'source' if len(report.errors) == 1 else 'sources'} had problems; the rest finished."
+             if report.errors else None),
+            level="ok", link="/jobs",
+        )
     return {"report": report.to_dict(), "progress": progress}

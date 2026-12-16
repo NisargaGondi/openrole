@@ -48,7 +48,7 @@ export const JOB_ARTIFACTS: {
   {
     key: "resume",
     label: "Resume analysis",
-    description: "How your resumes match, the gaps, and a tailored CV",
+    description: "How your resumes match, the gaps, and a tailored resume",
   },
   {
     key: "application",

@@ -12,7 +12,7 @@ from openrole.db.repository import (
     update_contact_outreach_flags,
     update_outreach_status,
 )
-from openrole.db.models import Contact, Outreach
+from openrole.db.models import Contact, Outreach, OutreachStatus
 from openrole.db.session import session_scope
 from openrole.scrapers import careershift_client
 
@@ -149,6 +149,9 @@ def remove_outreach(outreach_id: str):
         row = session.get(Outreach, outreach_id)
         if not row:
             raise HTTPException(404, "Draft not found")
+        if row.status in (OutreachStatus.SENT, OutreachStatus.REPLIED, OutreachStatus.NO_RESPONSE):
+            # Sent history is what stops a second message to the same person.
+            raise HTTPException(409, "This message was already sent, so it stays in your history.")
         session.execute(sql_delete(Outreach).where(Outreach.id == outreach_id))
     act_log(f"Deleted outreach draft {outreach_id[:8]}…", level="warn", icon="alert")
     return {"deleted": True, "outreach_id": outreach_id}

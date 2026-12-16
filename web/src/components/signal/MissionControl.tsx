@@ -19,7 +19,7 @@ import { AutopilotBar } from "@/components/signal/AutopilotBar";
 import { SignalTip } from "@/components/signal/DailySignalBar";
 import { TodayBar } from "@/components/signal/TodayBar";
 import { JobHeaderCard } from "@/components/signal/JobHeaderCard";
-import { NextActionBanner } from "@/components/signal/NextActionBanner";
+import { RolePipelineBar } from "@/components/signal/RolePipelineBar";
 import { PipelineRail } from "@/components/signal/PipelineRail";
 import { SignalCenterPanel } from "@/components/signal/SignalCenterPanel";
 import { SplitGroup, SplitHandle, SplitPanel } from "@/components/signal/SplitLayout";
@@ -506,25 +506,18 @@ export function MissionControl() {
   );
 
   const refreshActivity = useCallback(async () => {
-    try {
-      const { lines } = await api.activity();
-      setActivity(lines);
-    } catch {
-      /* offline */
-    }
+    await api.activity().then(({ lines }) => setActivity(lines), () => {
+      /* Preserve the last activity feed while offline. */
+    });
   }, []);
 
-  const loadJobs = useCallback(async (opts?: { quiet?: boolean }) => {
-    if (!opts?.quiet) setLoading(true);
-    try {
-      const { jobs: list } = await api.jobs();
+  const loadJobs = useCallback(async () => {
+    await api.jobs().then(({ jobs: list }) => {
       setJobs(list);
       setError(null);
-    } catch (e) {
+    }, (e) => {
       setError(String(e));
-    } finally {
-      setLoading(false);
-    }
+    }).finally(() => setLoading(false));
   }, []);
 
   const loadDetail = useCallback(async (id: string) => {
@@ -552,8 +545,7 @@ export function MissionControl() {
   useEffect(() => {
     void loadJobs();
     void refreshActivity();
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- intentional cold-load only
-  }, []);
+  }, [loadJobs, refreshActivity]);
 
   useVisibleInterval(refreshActivity, 8000, pollActivity);
 
@@ -610,7 +602,7 @@ export function MissionControl() {
             <span title={error}>Your roles couldn&apos;t be loaded. Make sure OpenRole is running, then try again.</span>
           }
           action={
-            <Button variant="secondary" icon={<RotateCw className="h-3.5 w-3.5" />} onClick={() => void loadJobs()}>
+            <Button variant="secondary" icon={<RotateCw className="h-3.5 w-3.5" />} onClick={() => { setLoading(true); void loadJobs(); }}>
               Retry
             </Button>
           }
@@ -693,26 +685,64 @@ export function MissionControl() {
           <SignalTip className="hidden sm:ml-auto sm:flex sm:max-w-md" />
         </div>
 
-        <JobHeaderCard
-          job={job}
-          pipeline={detail?.pipeline ?? { people: "pending", research: "pending", outreach: "pending", apply: "pending" }}
-          onRefresh={() => selectedId && loadDetail(selectedId)}
-          onLog={appendLocalLog}
-          compact
-        />
-        <NextActionBanner pipeline={detail?.pipeline} jobId={job.id} onStepClick={setStep} />
+        <JobHeaderCard job={job} compact />
+        {detail ? (
+          <RolePipelineBar
+            job={detail.job}
+            pipeline={detail.pipeline}
+            onRefresh={() => selectedId && loadDetail(selectedId)}
+            onLog={appendLocalLog}
+            onOpenView={(view) => setStep(view === "application" ? "apply_assist" : view)}
+          />
+        ) : null}
       </div>
 
+      {narrow ? (
+        // Phones and narrow windows: the page scrolls and each panel keeps its own height.
+        // A vertical split had no fixed height here, so the panels collapsed onto each other.
+        <div className="space-y-2">
+          <div className="max-h-[22rem] overflow-y-auto">
+            {detail ? (
+              <PipelineRail pipeline={detail.pipeline} activeStep={activeStep} onStepClick={setStep} />
+            ) : (
+              <RailSkeleton />
+            )}
+          </div>
+          <div className="h-[70dvh] min-h-[28rem]">
+            {detail ? (
+              <SignalCenterPanel
+                detail={detail}
+                activeStep={activeStep}
+                onRefresh={() => selectedId && loadDetail(selectedId)}
+                onLog={appendLocalLog}
+                onStepDone={setStep}
+              />
+            ) : (
+              <CenterSkeleton />
+            )}
+          </div>
+          <div className="h-[22rem]">
+            <ActivityFeed
+              lines={displayActivity}
+              busy={running}
+              busyLabel="Pipeline running…"
+              onClear={() => api.clearActivity().then(() => { setLocalLogs([]); refreshActivity(); })}
+              fillHeight
+              resizeKey="signal-live-activity"
+            />
+          </div>
+        </div>
+      ) : (
       <SplitGroup
         id="signal-main-v4"
-        orientation={narrow ? "vertical" : "horizontal"}
+        orientation="horizontal"
         className="min-h-0 flex-1"
       >
         <SplitPanel
           id="signal-rail"
-          defaultSize={narrow ? 18 : 16}
-          minSize={narrow ? 12 : 12}
-          maxSize={narrow ? 28 : 26}
+          defaultSize={16}
+          minSize={12}
+          maxSize={26}
         >
           {detail ? (
             <PipelineRail pipeline={detail.pipeline} activeStep={activeStep} onStepClick={setStep} fillHeight />
@@ -721,7 +751,7 @@ export function MissionControl() {
           )}
         </SplitPanel>
         <SplitHandle />
-        <SplitPanel id="signal-center" defaultSize={narrow ? 55 : 64} minSize={narrow ? 30 : 40}>
+        <SplitPanel id="signal-center" defaultSize={64} minSize={40}>
           {detail ? (
             <SignalCenterPanel
               detail={detail}
@@ -737,9 +767,9 @@ export function MissionControl() {
         <SplitHandle />
         <SplitPanel
           id="signal-activity"
-          defaultSize={narrow ? 27 : 20}
-          minSize={narrow ? 16 : 14}
-          maxSize={narrow ? 40 : 32}
+          defaultSize={20}
+          minSize={14}
+          maxSize={32}
         >
           <ActivityFeed
             lines={displayActivity}
@@ -751,6 +781,7 @@ export function MissionControl() {
           />
         </SplitPanel>
       </SplitGroup>
+      )}
     </div>
   );
 }

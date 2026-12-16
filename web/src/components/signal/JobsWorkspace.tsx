@@ -16,7 +16,7 @@ import { Ban, Briefcase, ExternalLink, Radar, Search, SearchX, Trash2, X, Zap } 
 import { ActivityFeed } from "@/components/signal/ActivityFeed";
 import { CompanyLogo } from "@/components/signal/CompanyLogo";
 import { JobArtifactPane } from "@/components/signal/JobArtifactPane";
-import { NextActionBanner } from "@/components/signal/NextActionBanner";
+import { RolePipelineBar } from "@/components/signal/RolePipelineBar";
 import { VisaTags } from "@/components/signal/VisaTags";
 import { SplitGroup, SplitHandle, SplitPanel } from "@/components/signal/SplitLayout";
 import { Badge, Button, EmptyState, IconButton, Skeleton } from "@/components/signal/ui";
@@ -171,6 +171,31 @@ function EvalScore({ job }: { job: Job }) {
   );
 }
 
+const ATTENTION: Record<NonNullable<Job["attention"]>, { label: string; tone: "warn" | "danger"; title: string }> = {
+  submit_unconfirmed: {
+    label: "Check submit",
+    tone: "warn",
+    title: "Submit was clicked but the employer never confirmed. Check your email, then settle it on the role.",
+  },
+  prep_failed: {
+    label: "Prep failed",
+    tone: "danger",
+    title: "The application form could not be prepared. Open the role to see why.",
+  },
+  paused: { label: "Paused", tone: "warn", title: "The pipeline stopped before it finished. Run it again to continue." },
+};
+
+/** Something about this role needs the user (from the list endpoint). */
+function AttentionBadge({ job }: { job: Job }) {
+  const a = job.attention ? ATTENTION[job.attention] : null;
+  if (!a) return null;
+  return (
+    <Badge tone={a.tone} title={a.title} className="shrink-0">
+      {a.label}
+    </Badge>
+  );
+}
+
 type JobRowProps = {
   job: Job;
   active: boolean;
@@ -242,6 +267,7 @@ const JobRow = memo(function JobRow({
             <span className="shrink-0">
               <EvalScore job={job} />
             </span>
+            <AttentionBadge job={job} />
             <VisaTags visa={job.visa} size="sm" limit={2} className="hidden min-w-0 flex-nowrap overflow-hidden @[19rem]:flex" />
             <div
               data-job-row-actions
@@ -370,7 +396,7 @@ export function JobsWorkspace() {
   const [jobs, setJobs] = useState<Job[]>([]);
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [artifact, setArtifact] = useState<JobArtifactKey>(DEFAULT_JOB_ARTIFACT);
+  const [artifact, setArtifact] = useState<JobArtifactKey>(() => normalizeArtifactKey(searchParams.get("view")));
   const detailRequest = useRef(0);
   const [detail, setDetail] = useState<JobDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -381,18 +407,22 @@ export function JobsWorkspace() {
   >([]);
   const [loading, setLoading] = useState(true);
   const [listError, setListError] = useState<string | null>(null);
-  const [filtersReady, setFiltersReady] = useState(false);
-  const [query, setQuery] = useState("");
-  const [statusFilters, setStatusFilters] = useState<string[]>([]);
-  const [sort, setSort] = useState<JobSortKey>("newest");
-  const [freshOnly, setFreshOnly] = useState(false);
-  const [startupsOnly, setStartupsOnly] = useState(false);
-  const [grad2026, setGrad2026] = useState(false);
-  const [grad2027, setGrad2027] = useState(false);
-  const [newGradOnly, setNewGradOnly] = useState(false);
-  const [strongOnly, setStrongOnly] = useState(false);
-  const [noDealbreakers, setNoDealbreakers] = useState(false);
-  const [pollActivity, setPollActivity] = useState(false);
+  const [prefs] = useState(loadJobsFilterPrefs);
+  const [query, setQuery] = useState(() => prefs.query);
+  // ?stage=pipeline_complete (from Today, notifications) wins over the saved filter.
+  const [statusFilters, setStatusFilters] = useState<string[]>(() => {
+    const fromUrl = searchParams.get("stage");
+    return fromUrl ? [normalizePipelineFilter(fromUrl)] : prefs.statusFilters.map(normalizePipelineFilter);
+  });
+  const [sort, setSort] = useState<JobSortKey>(() => prefs.sort);
+  const [freshOnly, setFreshOnly] = useState(() => prefs.freshOnly);
+  const [startupsOnly, setStartupsOnly] = useState(() => prefs.startupsOnly);
+  const [grad2026, setGrad2026] = useState(() => prefs.grad2026);
+  const [grad2027, setGrad2027] = useState(() => prefs.grad2027);
+  const [newGradOnly, setNewGradOnly] = useState(() => prefs.newGradOnly);
+  const [strongOnly, setStrongOnly] = useState(() => prefs.strongOnly);
+  const [noDealbreakers, setNoDealbreakers] = useState(() => prefs.noDealbreakers);
+  const [pollActivity, setPollActivity] = useState(() => loadLiveUpdatePrefs().pollActivity);
   /** When set, show inline delete confirm for this job id. */
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -429,8 +459,7 @@ export function JobsWorkspace() {
   }, []);
 
   const loadJobs = useCallback(async () => {
-    try {
-      const { jobs: list } = await api.jobs();
+    await api.jobs().then(({ jobs: list }) => {
       const urlJob = urlJobRef.current;
       setJobs(list);
       setListError(null);
@@ -445,22 +474,18 @@ export function JobsWorkspace() {
       if (urlJob && !list.some((j) => j.id === urlJob)) {
         saveSession({ jobId: null });
       }
-    } catch (e) {
+    }, (e) => {
       setListError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setLoading(false);
-    }
+    }).finally(() => setLoading(false));
   }, []);
 
   const loadDetail = useCallback(async (id: string) => {
     const request = ++detailRequest.current;
-    setDetailLoading(true);
-    setDetailError(null);
-    try {
-      const d = await api.job(id);
+    await api.job(id).then((d) => {
       if (request !== detailRequest.current) return;
+      setDetailError(null);
       setDetail(d);
-    } catch (e) {
+    }, (e) => {
       if (request !== detailRequest.current) return;
       const msg = e instanceof Error ? e.message : String(e);
       setDetail(null);
@@ -474,43 +499,25 @@ export function JobsWorkspace() {
       }
       setDetailError(msg || "Failed to load role details");
       console.warn("loadDetail failed:", msg);
-    } finally {
+    }).finally(() => {
       if (request === detailRequest.current) setDetailLoading(false);
-    }
+    });
   }, []);
 
   const refreshActivity = useCallback(async () => {
-    try {
-      const { lines } = await api.activity();
-      setActivity(lines);
-    } catch {
-      /* offline */
-    }
+    await api.activity().then(({ lines }) => setActivity(lines), () => {
+      /* Preserve the last activity feed while offline. */
+    });
   }, []);
 
   // Mount once — do not re-fetch the full list when URL job/view params sync.
   useEffect(() => {
-    const prefs = loadJobsFilterPrefs();
-    setQuery(prefs.query);
-    setStatusFilters(prefs.statusFilters.map(normalizePipelineFilter));
-    setSort(prefs.sort);
-    setFreshOnly(prefs.freshOnly);
-    setStartupsOnly(prefs.startupsOnly);
-    setGrad2026(prefs.grad2026);
-    setGrad2027(prefs.grad2027);
-    setNewGradOnly(prefs.newGradOnly);
-    setStrongOnly(prefs.strongOnly);
-    setNoDealbreakers(prefs.noDealbreakers);
-    setPollActivity(loadLiveUpdatePrefs().pollActivity);
-    setFiltersReady(true);
     void loadJobs();
     void refreshActivity();
     void prefetchResumeOptions();
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- intentional cold-load only
-  }, []);
+  }, [loadJobs, refreshActivity]);
 
   useEffect(() => {
-    if (!filtersReady) return;
     const prefs: JobsFilterPrefs = {
       query,
       statusFilters,
@@ -525,7 +532,6 @@ export function JobsWorkspace() {
     };
     saveJobsFilterPrefs(prefs);
   }, [
-    filtersReady,
     query,
     statusFilters,
     sort,
@@ -540,28 +546,22 @@ export function JobsWorkspace() {
 
   useVisibleInterval(refreshActivity, 8000, pollActivity);
 
-  useEffect(() => {
+  const [lastRoute, setLastRoute] = useState({ job: fromUrlJob, view: fromUrlView });
+  if (lastRoute.job !== fromUrlJob || lastRoute.view !== fromUrlView) {
+    setLastRoute({ job: fromUrlJob, view: fromUrlView });
     setArtifact(normalizeArtifactKey(fromUrlView));
-  }, [fromUrlView]);
+    if (fromUrlJob && jobs.some((j) => j.id === fromUrlJob)) setSelectedId(fromUrlJob);
+  }
 
+  const [detailFor, setDetailFor] = useState(selectedId);
+  if (detailFor !== selectedId) {
+    setDetailFor(selectedId);
+    setDetail(null);
+    setDetailError(null);
+    setDetailLoading(Boolean(selectedId));
+  }
   useEffect(() => {
-    if (loading) return;
-    // Only adopt URL job when it still exists in the loaded list (avoids stale IDs after wipe).
-    if (fromUrlJob && jobs.some((j) => j.id === fromUrlJob)) {
-      setSelectedId(fromUrlJob);
-    }
-  }, [fromUrlJob, jobs, loading]);
-
-  useEffect(() => {
-    if (!selectedId) {
-      setDetail(null);
-      setDetailError(null);
-      setDetailLoading(false);
-      return;
-    }
-    // Clear stale pane immediately so we never show another job's artifacts.
-    setDetail((prev) => (prev && prev.job.id === selectedId ? prev : null));
-    void loadDetail(selectedId);
+    if (selectedId) void loadDetail(selectedId);
     return () => {
       detailRequest.current += 1;
     };
@@ -991,24 +991,13 @@ export function JobsWorkspace() {
 
   const details = detail && selectedId === detail.job.id ? (
       <div className="flex h-full min-h-0 flex-col gap-2">
-        <NextActionBanner
+        <RolePipelineBar
           className="shrink-0"
+          job={detail.job}
           pipeline={detail.pipeline}
-          jobId={detail.job.id}
-          activeView={artifact}
-          onStepClick={(step) => {
-            const view =
-              step === "apply"
-                ? "resume"
-                : step === "apply_assist"
-                  ? "application"
-                  : step === "research" || step === "outreach"
-                    ? "people"
-                    : step === "qualify" || step === "people"
-                      ? step
-                      : artifact;
-            setArtifact(normalizeArtifactKey(view));
-          }}
+          onLog={onLog}
+          onRefresh={() => selectedId && loadDetail(selectedId).then(() => loadJobs())}
+          onOpenView={(view) => setArtifact(normalizeArtifactKey(view))}
         />
         <div className="min-h-0 flex-1">
           <JobArtifactPane
@@ -1040,7 +1029,7 @@ export function JobsWorkspace() {
             icon={<SearchX className="h-4 w-4" />}
             title="Couldn't load this role"
             description={<span title={detailError}>Something went wrong while loading it.</span>}
-            action={<Button onClick={() => void loadDetail(selectedId)}>Retry</Button>}
+            action={<Button onClick={() => { setDetailLoading(true); setDetailError(null); void loadDetail(selectedId); }}>Retry</Button>}
           />
         ) : (
           <EmptyState

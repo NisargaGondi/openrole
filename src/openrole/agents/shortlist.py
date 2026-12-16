@@ -242,3 +242,50 @@ def assess_shortlist(
     if mismatch := start_mismatch_reason(title, text, settings=settings):
         result.add("start", f"Posting conflicts with the configured start window ({mismatch})", title, "ineligible")
     return result
+
+
+_ASSESS_CACHE: dict[tuple[str, bytes], "ShortlistAssessment"] = {}
+# Every payload field assess_shortlist reads (shortlist.source_description,
+# has_verified_employer_text, the location check).
+_SHORTLIST_RAW_KEYS = (
+    "source_job_description", "descriptionHtml", "content", "descriptionPlain", "description", "llm_enrich",
+    "jd_missing", "source_refresh", "jd_enriched", "source_job_employer_verified", "source_job_locations",
+)
+
+
+def assess_job_cached(job: Any, raw: dict[str, Any] | None = None) -> "ShortlistAssessment":
+    """assess_shortlist for a saved role, cached by a hash of everything it depends on.
+
+    The regex checks over each description cost ~6 ms a role; the Jobs list and
+    Autopilot (polled on Signal) assess hundreds of roles per request. The key
+    covers the role's text, locations and source, the payload fields above, the
+    graduation and experience settings, and config/scout_fit.yml.
+    """
+    import hashlib
+    import json
+
+    from openrole.agents.fit_model import _CONFIG_PATH
+    from openrole.config import get_settings
+
+    raw = raw if raw is not None else (job.raw_payload or {})
+    settings = get_settings()
+    try:
+        config_mtime = _CONFIG_PATH.stat().st_mtime
+    except OSError:
+        config_mtime = None
+    inputs = json.dumps(
+        [job.title, job.description, job.locations, str(job.source_platform), settings.candidate_graduation,
+         settings.candidate_years_experience, config_mtime, {k: raw.get(k) for k in _SHORTLIST_RAW_KEYS}],
+        sort_keys=True, default=str,
+    )
+    key = (job.id, hashlib.blake2b(inputs.encode(), digest_size=16).digest())
+    found = _ASSESS_CACHE.get(key)
+    if found is None:
+        found = assess_shortlist(
+            title=job.title, description=job.description, locations=job.locations, raw=raw,
+            source_platform=job.source_platform, settings=settings,
+        )
+        if len(_ASSESS_CACHE) > 20_000:
+            _ASSESS_CACHE.clear()
+        _ASSESS_CACHE[key] = found
+    return found

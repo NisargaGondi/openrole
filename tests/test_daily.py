@@ -30,7 +30,7 @@ def test_failed_step_does_not_stop_the_rest(monkeypatch, stub_steps):
     assert digest["status"] == "partial"
     assert digest["steps"]["inbox"] == {"ok": False, "error": "RuntimeError: Gmail access expired",
                                         "seconds": digest["steps"]["inbox"]["seconds"]}
-    assert digest["headline"] == "4 roles ready (2 new) · 5 follow-ups due · problem: inbox"
+    assert digest["headline"] == "4 strong matches to prepare (2 new) · 5 follow-ups due · problem: inbox"
     assert daily.load_digests()[0]["run_id"] == digest["run_id"]
 
 
@@ -175,7 +175,7 @@ def test_interviews_step_prepares_new_stages(monkeypatch):
 def test_headline_leads_with_people_who_replied():
     digest = {"steps": {"followups": {"ok": True, "due_count": 4, "reply_count": 1},
                         "ready": {"ok": True, "count": 3}}}
-    assert daily.headline(digest) == "Answer 1 person who replied · 3 roles ready · 3 follow-ups due"
+    assert daily.headline(digest) == "Answer 1 person who replied · 3 strong matches to prepare · 3 follow-ups due"
 
 
 # ---------------------------------------------------------------- sleep, network, catch-up

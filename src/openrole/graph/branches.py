@@ -112,6 +112,9 @@ def _run_step(
     check_cancelled()
     started = time.perf_counter()
     update = dict(fn(local) or {})
+    # A step that caught the cancel internally must not have its partial
+    # result saved as if it finished.
+    check_cancelled()
     elapsed = time.perf_counter() - started
     timings[step] = round(elapsed, 1)
     label = STEP_LABELS.get(step, step)
@@ -179,7 +182,11 @@ def application_branch_node(state: OpenRoleState) -> dict[str, Any]:
             if result.get("ready"):
                 out["stages_completed"] = ["application_package"]
             if result.get("error"):
-                out["warnings"] = [f"Application package: {result['error']}"]
+                from openrole.agents.readiness import friendly_prep_error
+
+                out["warnings"] = [
+                    f"Application package: {friendly_prep_error(result['error'], result.get('apply_url'))}"
+                ]
             return out
 
         _run_step("application_package", _prep, dict(state), delta, timings)

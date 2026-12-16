@@ -23,16 +23,15 @@ export function ApiBuildBanner() {
   const [copied, setCopied] = useState(false);
   const startedPid = useRef<number | null>(null);
 
-  const check = useCallback(async () => {
-    try {
-      const h = await api.health();
+  const check = useCallback(() => {
+    return api.health().then((h) => {
       setHealth(h);
       setDown(false);
       return h;
-    } catch {
+    }, () => {
       setDown(true);
       return null;
-    }
+    });
   }, []);
 
   useEffect(() => {

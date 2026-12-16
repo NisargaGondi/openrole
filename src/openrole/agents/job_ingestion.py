@@ -72,6 +72,12 @@ def ingest_job(*, job_url: str | None = None, job_text: str | None = None) -> di
     if job_url:
         parsed, warnings = _ingest_from_url(job_url.strip(), job_text)
     else:
+        pasted = (job_text or "").strip()
+        if len(pasted) < 60 or len(pasted.split()) < 6:
+            raise JobIngestionError(
+                "That's too short to be a job description. Paste the whole posting (title, company, "
+                "responsibilities, requirements), or paste its link instead."
+            )
         parsed = _ingest_from_text(job_text or "")
         warnings = []
 

@@ -104,6 +104,12 @@ _ROLE_PATTERNS = (
     re.compile(r"requisition:\s*(?P<role>[^.\n]{4,90})", re.I),
     re.compile(r"\|\s*(?P<role>[^|\n]{4,100})$", re.I),
 )
+# Sign-ups for events are not job applications ("Professional, Resume Workshop, Engineering").
+_EVENT_WORDS = re.compile(
+    r"\b(?:workshop|webinar|info(?:rmation(?:al)?)? session|career fair|hackathon|meetup|event|conference|summit|"
+    r"office hours|open house|bootcamp)s?\b",
+    re.I,
+)
 # A role names a job: "this", "Your Application" or "Summer 2026 and choosing Qualcomm" do not.
 _ROLE_NOUN = re.compile(
     r"\b(?:engineer\w*|developer|scientist|science|intern\w*|research\w*|analyst|manager|designer|specialist|associate|"
@@ -119,6 +125,9 @@ def _clean_role(raw: str) -> str:
     role = _REQ_ID.sub(" ", role)
     role = re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", role)
     role = re.sub(r"^(?:the|our|a|an)\s+", "", role.strip(), flags=re.I)
+    # "received your application for the position of AI Engineer" -> "AI Engineer"
+    role = re.sub(r"^(?:(?:position|role|job|opening|post)\s+(?:of|as)|(?:position|role)\s*:)\s+(?:an?\s+|the\s+)?", "",
+                  role.strip(), flags=re.I)
     role = re.sub(r"^[A-Z][\w&.\-]*(?:\s[A-Z][\w&.\-]*)?['’]s\s+", "", role)  # "DoorDash's Software Engineer I"
     role = re.sub(r"\s+(?:role|position|job)(?:\s+(?:here\s+)?at\s+.*)?$", "", role.strip(), flags=re.I)
     role = re.sub(r"\s+here$", "", role.strip(), flags=re.I)
@@ -175,7 +184,8 @@ def extract_role(msg: MailMessage, *, own_names: set[str] | None = None) -> str 
         for pattern in _ROLE_PATTERNS:
             for match in pattern.finditer(source):
                 role = _clean_role(match.group("role"))
-                if 3 < len(role) <= 90 and role.casefold() not in own and _ROLE_NOUN.search(role):
+                if (3 < len(role) <= 90 and role.casefold() not in own and _ROLE_NOUN.search(role)
+                        and not _EVENT_WORDS.search(role)):
                     return role
     return None
 

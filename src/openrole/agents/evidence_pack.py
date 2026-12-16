@@ -32,7 +32,26 @@ _PRIORITY_NAMES = frozenset(
 )
 
 
+_PACK_CACHE: dict[str | None, tuple[float, dict[str, Any]]] = {}
+_PACK_TTL_S = 3600.0
+
+
 def build_evidence_pack(*, prefer_resume_label: str | None = None) -> dict[str, Any]:
+    """Cached for an hour: it fetches your site, GitHub and READMEs (~20 s) and
+    the result is the same for every job tailored in that window."""
+    import copy
+    import time
+
+    hit = _PACK_CACHE.get(prefer_resume_label)
+    if hit and time.monotonic() - hit[0] < _PACK_TTL_S:
+        return copy.deepcopy(hit[1])
+    pack = _build_evidence_pack(prefer_resume_label=prefer_resume_label)
+    if (pack.get("text") or "").strip():
+        _PACK_CACHE[prefer_resume_label] = (time.monotonic(), copy.deepcopy(pack))
+    return pack
+
+
+def _build_evidence_pack(*, prefer_resume_label: str | None = None) -> dict[str, Any]:
     settings = get_settings()
     chunks: list[dict[str, str]] = []
     warnings: list[str] = []

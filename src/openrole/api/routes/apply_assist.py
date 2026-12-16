@@ -34,6 +34,9 @@ class GreenhouseFillRequest(BaseModel):
     drive_budget: int = 7
     apply_url: str | None = None  # one-time override (set-apply-url persists; this does not)
     preview_token: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    # Guarded submit: clicks Submit only when every required field is filled and
+    # confirmed, the resume is attached, no CAPTCHA shows and the form validates.
+    submit: bool = False
 
 
 class SetApplyUrlBody(BaseModel):
@@ -60,12 +63,16 @@ def draft_endpoint(body: DraftRequest):
     if not body.questions:
         raise HTTPException(status_code=400, detail="Provide at least one question")
     try:
-        return draft_application_answers(
+        result = draft_application_answers(
             job_id=body.job_id,
             questions=body.questions,
             resume_label=body.resume_label,
             sync_star=body.sync_star,
         )
+        from openrole.db.repository import sync_ready_to_apply
+
+        sync_ready_to_apply(body.job_id)
+        return result
     except ApplicationAssistantError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -138,6 +145,7 @@ def greenhouse_fill_endpoint(body: GreenhouseFillRequest):
             keep_open_seconds=body.keep_open_seconds,
             apply_url_override=body.apply_url,
             preview_token=body.preview_token,
+            submit=body.submit,
         )
     except ApplicationPreviewChanged as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc

@@ -183,9 +183,13 @@ def _ready(started: datetime) -> dict[str, Any]:
             "eval_score": row.get("eval_score"), "scout_relevance": row.get("scout_relevance"),
             "new": bool(made and made >= started),
         })
+    from openrole.db.models import JobStatus
+
+    with session_scope() as session:
+        ready_to_apply = session.query(Job).filter(Job.status == JobStatus.REVIEWING).count()
     return {
         "count": len(picked), "new_count": sum(1 for r in rows if r["new"]), "roles": rows,
-        "held_count": len(held),
+        "held_count": len(held), "ready_to_apply": ready_to_apply,
     }
 
 
@@ -297,8 +301,12 @@ def headline(digest: dict[str, Any]) -> str:
     ready = steps.get("ready") or {}
     if ready.get("ok"):
         new = ready.get("new_count", 0)
-        parts.append(f"{ready.get('count', 0)} roles ready" + (f" ({new} new)" if new else ""))
+        if ready.get("ready_to_apply"):
+            parts.append(f"{ready['ready_to_apply']} ready to apply")
+        parts.append(f"{ready.get('count', 0)} strong matches to prepare" + (f" ({new} new)" if new else ""))
     inbox = steps.get("inbox") or {}
+    if inbox.get("ok") and inbox.get("skipped"):
+        parts.append("Gmail not connected: replies weren't checked")
     if inbox.get("ok") and not inbox.get("skipped"):
         replies = inbox.get("reply_count", len(inbox.get("replies") or []))
         changes = inbox.get("status_change_count", len(inbox.get("status_changes") or []))
@@ -402,6 +410,7 @@ def _run_locked(*, skip_scout: bool, notify: bool, trigger: str, max_minutes: fl
             digest.update(status="timed_out", finished_at=_now().isoformat(),
                           headline=f"Stopped after {max_minutes:g} minutes; " + headline(digest))
             _save(digest)
+            _bell("daily_stopped", "Daily run stopped early", digest["headline"], "warn")
             if notify:
                 _notify("OpenRole daily run stopped", digest["headline"])
             os._exit(3)
@@ -447,9 +456,20 @@ def _run_locked(*, skip_scout: bool, notify: bool, trigger: str, max_minutes: fl
     digest["finished_at"] = _now().isoformat()
     digest["headline"] = headline(digest)
     _save(digest)
+    failed = [name for name in plan if not (digest["steps"].get(name) or {}).get("ok")]
+    skipped_inbox = bool((digest["steps"].get("inbox") or {}).get("skipped"))
+    _bell("daily_done" if finished else "daily_partial",
+          "Daily run finished" if finished else f"Daily run finished with problems: {', '.join(failed)}",
+          digest["headline"], "warn" if (not finished or skipped_inbox) else "ok")
     if notify:
         _notify("OpenRole today", digest["headline"])
     return digest
+
+
+def _bell(kind: str, title: str, body: str, level: str) -> None:
+    from openrole.notifications import notify as bell
+
+    bell(kind, title, body, level=level, link="/")
 
 
 def _local_day(iso: str | None):

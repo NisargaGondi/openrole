@@ -100,7 +100,7 @@ export function stepLabel(step: string): string {
     outreach: "Drafting outreach",
     apply: "Resume analysis",
     rewrite: "Resume rewrite",
-    documents: "Generating CV PDF",
+    documents: "Building the resume PDF",
     apply_assist: "Apply & interview prep",
   };
   return labels[step] ?? "Pipeline";

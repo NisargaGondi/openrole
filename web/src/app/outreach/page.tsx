@@ -71,17 +71,16 @@ export default function OutreachQueuePage() {
     const outcomesRequest = api.outreachOutcomes().catch(() => null).then((value) => {
       if (current()) setOutcomes(value);
     });
-    try {
-      const value = await api.outreachQueue(limit);
+    await api.outreachQueue(limit).then((value) => {
       if (current()) {
         setQueue(value);
         setError(null);
       }
-    } catch (e) {
+    }, (e) => {
       if (current()) setError(errorText(e));
-    } finally {
+    }).finally(() => {
       if (current()) setLoadingMore(false);
-    }
+    });
     await Promise.all([followupsRequest, outcomesRequest]);
   }, [limit]);
 
@@ -1399,6 +1398,7 @@ function InboxSyncBar({ onFinished, className }: { onFinished: () => void; class
   if (!st.connected.length) {
     return (
       <SectionCard
+        id="connect-inbox"
         tight
         title="Connect your inbox"
         description="Read-only. OpenRole never sends, deletes or changes mail."
@@ -1684,17 +1684,15 @@ function LegacyRewriteBar({ onFinished }: { onFinished: () => void }) {
   const [err, setErr] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
 
-  const poll = useCallback(async () => {
-    try {
-      setSt(await api.legacyRewriteStatus());
-    } catch (e) {
-      setErr(errorText(e));
-    }
-  }, []);
-
   useEffect(() => {
-    void poll();
-  }, [poll]);
+    let active = true;
+    void api.legacyRewriteStatus().then((value) => {
+      if (active) setSt(value);
+    }, (error) => {
+      if (active) setErr(errorText(error));
+    });
+    return () => { active = false; };
+  }, []);
 
   useEffect(() => {
     if (!st?.running) return;

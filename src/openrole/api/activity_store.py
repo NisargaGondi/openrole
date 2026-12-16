@@ -1,15 +1,27 @@
-"""In-memory activity log for API (shared across requests in dev)."""
+"""Activity log (Live activity, the Activity page).
+
+Lines are kept in memory and appended to data/activity.jsonl, so they survive an
+API restart and the daily routine (its own process) shows up too. The file is the
+source of truth when it can be read; the memory copy is the fallback.
+"""
 
 from __future__ import annotations
 
+import json
+import os
 import re
+import time
+from datetime import datetime, timezone
 from itertools import count
-from datetime import datetime
+from pathlib import Path
 from threading import Lock
 
 _lock = Lock()
 _lines: list[dict] = []
 _ids = count(1)
+_PATH = Path(__file__).resolve().parents[3] / "data" / "activity.jsonl"
+_KEEP = 400  # lines kept in the file after a trim
+_TAIL_BYTES = 256 * 1024
 
 # Matches an existing leading job tag like: [Hive · ML Engineer]
 _JOB_TAG_RE = re.compile(r"^\[(?P<body>[^\]]{1,80})\]\s*")
@@ -44,8 +56,10 @@ def log(
     if tag and not _JOB_TAG_RE.match(msg):
         msg = f"[{tag}] {msg}"
 
+    now = datetime.now(timezone.utc)
     entry = {
-        "time": datetime.now().strftime("%H:%M:%S"),
+        "time": now.astimezone().strftime("%H:%M:%S"),
+        "at": now.isoformat(),
         "ago": "just now",
         "message": msg,
         "level": level,
@@ -56,21 +70,86 @@ def log(
         "step": (step or "").strip() or None,
     }
     with _lock:
-        entry["id"] = next(_ids)
+        # Unique across processes and restarts (the web keys rows by id).
+        entry["id"] = int(time.time() * 1000) * 1000 + next(_ids) % 1000
         _lines.append(entry)
         if len(_lines) > 300:
             del _lines[:100]
+        _append(entry)
     return entry
+
+
+def _append(entry: dict) -> None:
+    try:
+        _PATH.parent.mkdir(parents=True, exist_ok=True)
+        with _PATH.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        if _PATH.stat().st_size > 4 * _TAIL_BYTES:
+            _trim()
+    except OSError:
+        pass  # the in-memory copy still works
+
+
+def _trim() -> None:
+    lines = _read_tail(_KEEP)
+    tmp = _PATH.with_suffix(".tmp")
+    tmp.write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in lines), encoding="utf-8")
+    os.replace(tmp, _PATH)
+
+
+def _read_tail(limit: int) -> list[dict]:
+    with _PATH.open("rb") as fh:
+        fh.seek(0, os.SEEK_END)
+        size = fh.tell()
+        fh.seek(max(0, size - _TAIL_BYTES))
+        chunk = fh.read().decode("utf-8", errors="ignore")
+    out = []
+    for raw in chunk.splitlines()[-limit:]:
+        try:
+            item = json.loads(raw)
+        except ValueError:
+            continue  # first line of the chunk may be cut
+        if isinstance(item, dict) and item.get("message"):
+            out.append(item)
+    return out
+
+
+def _ago(iso: str | None) -> str:
+    if not iso:
+        return "just now"
+    try:
+        then = datetime.fromisoformat(iso)
+    except ValueError:
+        return "just now"
+    secs = (datetime.now(timezone.utc) - then).total_seconds()
+    if secs < 90:
+        return "just now"
+    mins = round(secs / 60)
+    if mins < 60:
+        return f"{mins} min ago"
+    hours = round(mins / 60)
+    if hours < 24:
+        return f"{hours} h ago"
+    days = round(hours / 24)
+    return f"{days} {'day' if days == 1 else 'days'} ago"
 
 
 def get_lines(limit: int = 60) -> list[dict]:
     with _lock:
-        return list(_lines[-limit:])
+        try:
+            lines = _read_tail(limit) if _PATH.is_file() else list(_lines[-limit:])
+        except OSError:
+            lines = list(_lines[-limit:])
+    return [{**line, "ago": _ago(line.get("at"))} for line in lines]
 
 
 def clear() -> None:
     with _lock:
         _lines.clear()
+        try:
+            _PATH.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def _icon_for(level: str, message: str) -> str:

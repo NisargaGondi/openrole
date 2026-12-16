@@ -99,7 +99,7 @@ export function AutopilotBar({
             <span className="text-xs text-muted">
               {candidates.length === 1 ? "role ready to prepare" : "roles ready to prepare"}
             </span>
-            <span className="text-[11px] text-muted">· score {status.settings.min_score} or higher</span>
+            <span className="hidden text-[11px] text-muted sm:inline">· score {status.settings.min_score} or higher</span>
           </div>
         ) : running ? null : (
           <p className="min-w-0 text-xs text-muted">
@@ -126,14 +126,17 @@ export function AutopilotBar({
   return (
     <div className={cn("px-3 py-2", className)}>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
-        <div className="flex w-24 shrink-0 items-center gap-2">
+        <div className="order-1 flex w-24 shrink-0 items-center gap-2">
           <Sparkles className="h-4 w-4 shrink-0 text-sky-600 dark:text-sky-400" aria-hidden />
           <h2 className="text-sm font-semibold text-heading">Autopilot</h2>
         </div>
 
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-5 gap-y-1">{summary}</div>
+        {/* Same row order as Today: on narrow screens the numbers drop below the buttons. */}
+        <div className="order-3 flex w-full min-w-0 flex-wrap items-center gap-x-5 gap-y-1 xl:order-2 xl:w-auto xl:flex-1">
+          {summary}
+        </div>
 
-        <div className="ml-auto flex shrink-0 items-center gap-1.5">
+        <div className="order-2 ml-auto flex shrink-0 items-center gap-1.5 xl:order-3">
           {!status && loadError ? (
             <Button variant="ghost" size="sm" icon={<RotateCw className="h-3.5 w-3.5" />} onClick={() => void load()}>
               Retry

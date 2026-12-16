@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from openrole.api.pipeline_cancel import PipelineCancelled, check_cancelled
 from openrole.agents.app_assistant import ApplicationAssistantError, draft_application_answers
 from openrole.agents.apply_knockouts import ApplyKnockoutError, scan_knockouts
 from openrole.agents.resume_optimizer import (
@@ -41,6 +42,10 @@ def _resolve_resume_targets(opts: PipelineOptions) -> str | list[str | None]:
     return resolved
 
 
+class _SkipBasicCv(Exception):
+    """The tailored resume exists, so the career-ops CV fallback is not built."""
+
+
 def optimize_resume_node(state: OpenRoleState) -> dict:
     job_id = state.get("job_id")
     if not job_id:
@@ -70,10 +75,25 @@ def optimize_resume_node(state: OpenRoleState) -> dict:
             }
 
         best = max(reports, key=lambda r: int(r.get("match_score") or 0))
-        # Auto-generate career-ops tailored CV PDF after analysis (best-effort),
-        # using the strongest scored resume + onpage-ml template.
+        # Tailored resume (the deep rewrite shown under Resume analysis) is what
+        # applications upload. The career-ops CV is only a fallback.
         docs_note = None
         try:
+            from openrole.agents.path_a_deep_rewrite import prepare_path_a_apply_resume
+
+            pack = prepare_path_a_apply_resume(job_id, resume_label=best.get("resume_label")).get("apply_resume") or {}
+            if (pack.get("cursor_rewrite") or {}).get("status") == "needs_review":
+                warnings.append("The tailored resume needs review: the fact check flagged a claim.")
+            else:
+                docs_note = (pack.get("updated") or {}).get("pdf_path")
+        except PipelineCancelled:
+            raise  # a pause is not a failure: never build the fallback CV for it
+        except Exception as exc:  # noqa: BLE001
+            warnings.append(f"Tailored resume failed, using the basic CV instead: {exc}")
+        try:
+            if docs_note:
+                raise _SkipBasicCv
+            check_cancelled()
             from openrole.agents.document_factory import (
                 DocumentFactoryError,
                 onpage_ml_template_path,
@@ -92,6 +112,10 @@ def optimize_resume_node(state: OpenRoleState) -> dict:
             docs_note = docs.get("tailored_pdf_path") or docs.get("html_path")
             if (docs.get("pdf_meta") or {}).get("error"):
                 warnings.append("Tailored PDF could not be rendered. The HTML preview is available.")
+        except _SkipBasicCv:
+            pass
+        except PipelineCancelled:
+            raise
         except DocumentFactoryError as exc:
             warnings.append(f"Tailored CV skipped: {exc}")
         except Exception as exc:  # noqa: BLE001
@@ -104,7 +128,7 @@ def optimize_resume_node(state: OpenRoleState) -> dict:
             "stages_completed": ["optimize_resume"],
             "warnings": warnings,
             "progress_log": (
-                [f"Tailored CV ready: {docs_note}"] if docs_note else []
+                ["Tailored resume ready"] if docs_note else []
             ),
             **({"errors": errors} if errors else {}),
         }

@@ -106,7 +106,7 @@ class GreenhouseFillResult(BaseModel):
     uploaded_resume: str | None = None
     screenshot_path: str | None = None
     limitations: list[str] = Field(default_factory=list)
-    submit_clicked: bool = False  # always False — never auto-submit
+    submit_clicked: bool = False  # True only after an explicit guarded submit (submit=true)
     status: str = "ok"
 
     def to_dict(self) -> dict[str, Any]:

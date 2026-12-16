@@ -70,6 +70,17 @@ def has_mx(domain: str) -> bool | None:
     return result
 
 
+def warm_mx(domains: Iterable[str], *, workers: int = 16) -> None:
+    """Look up many domains at once so later has_mx calls hit the cache."""
+    todo = {d.strip().lower() for d in domains if d and "." in d} - set(_MX_CACHE)
+    if len(todo) < 2:
+        return
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=min(workers, len(todo))) as pool:
+        list(pool.map(has_mx, todo))
+
+
 def _unique(items: Iterable[str]) -> list[str]:
     seen: set[str] = set()
     out = []

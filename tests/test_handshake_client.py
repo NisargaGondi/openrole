@@ -80,7 +80,7 @@ def test_fetch_from_handshake_default_uses_daemon_headless(
     assert mock_call.call_args.kwargs.get("headless") is None
 
 
-@patch("openrole.scrapers.handshake_client.asyncio.run")
+@patch("openrole.scrapers.handshake_client._route_call_tool")
 def test_call_tool_sync_retries_rate_limit(mock_run):
     from openrole.scrapers.handshake_client import _call_tool_sync
 

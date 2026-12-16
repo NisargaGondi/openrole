@@ -73,12 +73,12 @@ def start_path_a_rewrite(
             return {"status": "running", "job_id": job_id, "async": True}
 
         start_run(job_id, step="rewrite", company=company, role=role)
-        update_run_phase(job_id, phase="Path A rewrite")
+        update_run_phase(job_id, phase="Tailoring resume")
         _outcomes.pop(job_id, None)
         _mark_rewrite_status(job_id, status="running")
 
         act_log(
-            f"Path A deep rewrite for {job_id[:8]}…",
+            "Tailoring your resume for this role…",
             icon="file",
             job_id=job_id,
             company=company,
@@ -90,7 +90,7 @@ def start_path_a_rewrite(
             try:
                 from openrole.agents.apply_resume import prepare_apply_resume
 
-                update_run_phase(job_id, phase="Building evidence & rewriting")
+                update_run_phase(job_id, phase="Tailoring resume")
                 result = prepare_apply_resume(
                     job_id,
                     resume_label=resume_label,
@@ -101,8 +101,26 @@ def start_path_a_rewrite(
                 pack = result.get("apply_resume") or {}
                 strong = (pack.get("strongest") or {}).get("match_score")
                 updated = (pack.get("updated") or {}).get("match_score")
+                from openrole.notifications import notify
+
+                name = " · ".join(x for x in (company, role) if x) or job_id[:8]
+                promoted = None
+                try:
+                    from openrole.db.repository import sync_ready_to_apply
+
+                    promoted = sync_ready_to_apply(job_id)
+                except Exception:  # noqa: BLE001
+                    pass
+                if (pack.get("cursor_rewrite") or {}).get("status") == "needs_review":
+                    notify("resume_review", f"Tailored resume needs review: {name}",
+                           "The fact check flagged a claim, so this resume won't be uploaded until you review it.",
+                           level="warn", job_id=job_id)
+                elif promoted == "reviewing":
+                    notify("ready_to_apply", f"Ready to apply: {name}",
+                           "Tailored resume and drafted answers are ready. Review them in Apply.",
+                           level="ok", job_id=job_id)
                 act_log(
-                    f"Path A ready — strongest {strong} → updated {updated} (green ≥80, early-career scoring)",
+                    f"Tailored resume ready: match {strong} → {updated}",
                     level="ok",
                     icon="check",
                     job_id=job_id,
@@ -119,7 +137,7 @@ def start_path_a_rewrite(
             except Exception as exc:
                 msg = str(exc)
                 act_log(
-                    f"Path A rewrite failed: {msg}",
+                    f"Resume tailoring failed: {msg}",
                     level="err",
                     icon="alert",
                     job_id=job_id,
@@ -128,6 +146,10 @@ def start_path_a_rewrite(
                     step="rewrite",
                 )
                 _mark_rewrite_status(job_id, status="error", error=msg)
+                from openrole.notifications import notify
+
+                notify("resume_failed", f"Resume tailoring failed: {company or ''} · {role or ''}".strip(" ·"),
+                       msg[:400], level="err", job_id=job_id)
                 with _lock:
                     _outcomes[job_id] = {
                         "status": "error",

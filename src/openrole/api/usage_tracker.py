@@ -143,63 +143,68 @@ def record_from_log_line(
 
 
 def usage_summary_persisted() -> dict:
+    """Spend across every tracked call (not just the latest ones), plus the last 30 days."""
+    from datetime import datetime, timedelta, timezone
+
+    from sqlalchemy import func
+
     with session_scope() as session:
-        rows = list(session.scalars(select(UsageEvent).order_by(UsageEvent.created_at.desc()).limit(500)))
+        rows = list(session.scalars(select(UsageEvent).order_by(UsageEvent.created_at.desc()).limit(40)))
         if not rows:
             return _empty_summary()
 
-        totals: dict[str, dict] = {}
-        by_job: dict[str, dict] = {}
-        for row in rows:
-            svc = row.service
-            bucket = totals.setdefault(
-                svc,
-                {"key": svc, "calls": 0, "est_cost_usd": 0.0, "rate_usd": cost_for_service(svc)},
+        services = [
+            {"key": svc, "calls": int(calls or 0), "est_cost_usd": round(float(cost or 0.0), 6),
+             "rate_usd": cost_for_service(svc)}
+            for svc, calls, cost in session.execute(
+                select(UsageEvent.service, func.sum(UsageEvent.calls), func.sum(UsageEvent.est_cost_usd))
+                .group_by(UsageEvent.service)
             )
-            bucket["calls"] += row.calls
-            bucket["est_cost_usd"] = round(bucket["est_cost_usd"] + row.est_cost_usd, 6)
+        ]
+        services.sort(key=lambda x: x["key"])
+        event_count, first_at = session.execute(
+            select(func.count(UsageEvent.id), func.min(UsageEvent.created_at))
+        ).one()
+        since = datetime.now(timezone.utc) - timedelta(days=30)
+        last_30 = session.scalar(
+            select(func.sum(UsageEvent.est_cost_usd)).where(UsageEvent.created_at >= since.replace(tzinfo=None))
+        ) or 0.0
 
-            if row.job_id:
-                jb = by_job.setdefault(
-                    row.job_id,
-                    {
-                        "job_id": row.job_id,
-                        "company": row.company,
-                        "total_cost_usd": 0.0,
-                        "total_calls": 0,
-                        "steps": {},
-                        "services": {},
-                    },
-                )
-                jb["total_cost_usd"] = round(jb["total_cost_usd"] + row.est_cost_usd, 6)
-                jb["total_calls"] += row.calls
-                if row.company and not jb.get("company"):
-                    jb["company"] = row.company
-                step = row.pipeline_step or "other"
-                jb["steps"][step] = round(jb["steps"].get(step, 0.0) + row.est_cost_usd, 6)
-                jb["services"][svc] = jb["services"].get(svc, 0) + row.calls
-
-        # Enrich job titles
-        job_ids = list(by_job.keys())
-        if job_ids:
-            jobs = {
-                j.id: j
-                for j in session.scalars(select(Job).where(Job.id.in_(job_ids))).all()
-            }
-            for jid, jb in by_job.items():
-                job = jobs.get(jid)
-                if job:
-                    jb["job_title"] = job.title
-
-        services = sorted(totals.values(), key=lambda x: x["key"])
-        total_cost = round(sum(s["est_cost_usd"] for s in services), 4)
-        history = sorted(by_job.values(), key=lambda x: x["total_cost_usd"], reverse=True)
+        top_jobs = session.execute(
+            select(UsageEvent.job_id, func.sum(UsageEvent.est_cost_usd).label("cost"), func.sum(UsageEvent.calls))
+            .where(UsageEvent.job_id.is_not(None))
+            .group_by(UsageEvent.job_id)
+            .order_by(func.sum(UsageEvent.est_cost_usd).desc())
+            .limit(30)
+        ).all()
+        by_job: dict[str, dict] = {
+            jid: {"job_id": jid, "company": None, "total_cost_usd": round(float(cost or 0.0), 6),
+                  "total_calls": int(calls or 0), "steps": {}, "services": {}}
+            for jid, cost, calls in top_jobs
+        }
+        if by_job:
+            for jid, step, svc, company, cost, calls in session.execute(
+                select(UsageEvent.job_id, UsageEvent.pipeline_step, UsageEvent.service, func.max(UsageEvent.company),
+                       func.sum(UsageEvent.est_cost_usd), func.sum(UsageEvent.calls))
+                .where(UsageEvent.job_id.in_(list(by_job)))
+                .group_by(UsageEvent.job_id, UsageEvent.pipeline_step, UsageEvent.service)
+            ):
+                jb = by_job[jid]
+                key = step or "other"
+                jb["steps"][key] = round(jb["steps"].get(key, 0.0) + float(cost or 0.0), 6)
+                jb["services"][svc] = jb["services"].get(svc, 0) + int(calls or 0)
+                if company and not jb["company"]:
+                    jb["company"] = company
+            for job in session.scalars(select(Job).where(Job.id.in_(list(by_job)))).all():
+                by_job[job.id]["job_title"] = job.title
 
         return {
             "services": services,
-            "total_est_cost_usd": total_cost,
-            "event_count": len(rows),
-            "by_job": history[:30],
+            "total_est_cost_usd": round(sum(s["est_cost_usd"] for s in services), 4),
+            "last_30_days_usd": round(float(last_30), 4),
+            "event_count": int(event_count or 0),
+            "since": first_at.isoformat() if first_at else None,
+            "by_job": sorted(by_job.values(), key=lambda x: x["total_cost_usd"], reverse=True),
             "recent": [
                 {
                     "service": r.service,
@@ -211,7 +216,7 @@ def usage_summary_persisted() -> dict:
                     "detail": r.detail,
                     "created_at": r.created_at.isoformat() if r.created_at else None,
                 }
-                for r in rows[:40]
+                for r in rows
             ],
         }
 

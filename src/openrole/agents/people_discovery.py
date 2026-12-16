@@ -274,10 +274,10 @@ def validate_and_finalize_contacts(
         )
         _log("Apollo enrich complete")
     elif pool:
-        _log("Skipping Apollo email enrich (deferred — use LinkedIn or manual fetch)")
+        _log("Emails not looked up yet (Apollo is off); use LinkedIn or find the email later")
 
     if job and company_name and get_settings().llm_configured:
-        _log(f"LLM relevance scoring for {len(pool)} contact(s) (one batched call)…")
+        _log(f"Ranking {len(pool)} contact(s) by relevance…")
         pool, llm_warnings = score_contacts_with_llm(
             pool,
             job=job,

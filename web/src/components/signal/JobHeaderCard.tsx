@@ -1,129 +1,23 @@
 "use client";
 
-import { ExternalLink, Play, XCircle } from "lucide-react";
-import { Button } from "@/components/signal/ui";
-import type { Job, PipelineState } from "@/lib/types";
+import { ExternalLink } from "lucide-react";
+import type { Job } from "@/lib/types";
 import { CompanyLogo } from "@/components/signal/CompanyLogo";
 import { VisaTags } from "@/components/signal/VisaTags";
 import { ResumeScoreBadge } from "@/components/signal/ResumeScoreBadge";
-import { usePipelineRun } from "@/components/signal/PipelineRunProvider";
-import {
-  describeRemainingSteps,
-  hasRemainingSseSteps,
-  pipelineCtaLabel,
-  remainingPipelineOpts,
-  retryPipeline,
-  streamPipeline,
-} from "@/lib/pipelineStream";
 import { cn } from "@/lib/utils";
 
 type Props = {
   job: Job;
-  pipeline: PipelineState;
-  onRefresh?: () => void;
-  onLog?: (msg: string) => void;
-  /** Signal home: title + CTAs only. Scores live in Qualify. */
+  /** Signal home: title + CTAs only. Scores live in Qualify. Run controls live in RolePipelineBar. */
   compact?: boolean;
 };
 
-export function JobHeaderCard({ job, pipeline, onRefresh, onLog, compact = false }: Props) {
-  const { isRunning, cancelling, startRun, finishRun, requestCancel } = usePipelineRun();
-  const running = isRunning(job.id);
-  const attempt = job.pipeline_attempt;
-  const retryId = attempt?.can_retry ? attempt.id : undefined;
-
+export function JobHeaderCard({ job, compact = false }: Props) {
   const scoutScore = job.scout_score;
   const resumeScore = job.resume_score;
   const displayScore = resumeScore ?? scoutScore;
   const loc = job.locations?.join(" · ");
-
-  const remaining = remainingPipelineOpts(pipeline, true);
-  const remainingLabel = describeRemainingSteps(pipeline, true);
-  const allComplete = !remaining;
-  const canStream = hasRemainingSseSteps(remaining);
-  const qualifyPending = pipeline.qualify !== "done";
-  const applyAssistOnly =
-    Boolean(remaining) &&
-    !canStream &&
-    !qualifyPending &&
-    pipeline.apply_assist != null &&
-    pipeline.apply_assist !== "done";
-  const qualifyOnly = Boolean(remaining) && !canStream && qualifyPending;
-
-  const retryPreparation = async () => {
-    if (running || !retryId) return;
-    startRun({
-      jobId: job.id,
-      step: attempt?.step ?? "pipeline",
-      company: job.company ?? undefined,
-      role: job.title ?? undefined,
-    });
-    try {
-      await retryPipeline(job.id, retryId, (ev) => {
-        if ("message" in ev) onLog?.(ev.message);
-      });
-    } catch (error) {
-      onLog?.(error instanceof Error ? error.message : "Could not retry preparation.");
-    } finally {
-      finishRun(job.id);
-      onRefresh?.();
-    }
-  };
-
-  const runFullPipeline = () => {
-    if (running) return;
-    if (!remaining) {
-      onLog?.("All pipeline steps are already complete for this role.");
-      return;
-    }
-    if (!canStream) {
-      if (applyAssistOnly) {
-        onLog?.(
-          "People, outreach and resume are done. Finish the application draft from Apply or the Application view in Jobs.",
-        );
-        return;
-      }
-      onLog?.("Qualify this role first, then continue the pipeline.");
-      return;
-    }
-    startRun({
-      jobId: job.id,
-      step: "pipeline",
-      company: job.company ?? undefined,
-      role: job.title ?? undefined,
-    });
-    onLog?.(`Starting: ${remainingLabel}`);
-    const close = streamPipeline(job.id, remaining, (ev) => {
-      if (ev.type === "log" || ev.type === "start") onLog?.(ev.message);
-      if (ev.type === "cancelling") onLog?.(ev.message);
-      if (ev.type === "done") {
-        onLog?.(ev.message);
-        finishRun(job.id);
-        onRefresh?.();
-        close();
-      }
-      if (ev.type === "cancelled") {
-        onLog?.(ev.message);
-        finishRun(job.id);
-        onRefresh?.();
-        close();
-      }
-      if (ev.type === "error") {
-        onLog?.(ev.message);
-        finishRun(job.id);
-        close();
-      }
-    });
-  };
-
-  const cancelPipeline = () => {
-    requestCancel(job.id).then((ok) => {
-      if (ok) onLog?.("Cancel requested. Stopping after the current step…");
-      else onLog?.("Couldn't cancel. The run is still going, so try again.");
-    });
-  };
-
-  const runButtonLabel = pipelineCtaLabel(pipeline, true);
 
   return (
     <div className={cn("glass rounded-2xl", compact ? "p-3" : "p-3 md:p-4")}>
@@ -160,26 +54,6 @@ export function JobHeaderCard({ job, pipeline, onRefresh, onLog, compact = false
               <ExternalLink className="h-3.5 w-3.5" aria-hidden /> View posting
             </a>
           ) : null}
-          {running ? (
-            <Button
-              variant="danger"
-              onClick={cancelPipeline}
-              loading={cancelling}
-              icon={<XCircle className="h-3.5 w-3.5" aria-hidden />}
-            >
-              {cancelling ? "Cancelling…" : "Cancel"}
-            </Button>
-          ) : (
-            <Button
-              variant="primary"
-              onClick={retryId ? retryPreparation : runFullPipeline}
-              disabled={!retryId && (allComplete || qualifyOnly)}
-              icon={<Play className="h-3.5 w-3.5 fill-current" aria-hidden />}
-              title={!retryId && qualifyOnly ? "Qualify this role first" : undefined}
-            >
-              {retryId ? "Retry preparation" : runButtonLabel}
-            </Button>
-          )}
         </div>
       </div>
 
@@ -240,13 +114,6 @@ export function JobHeaderCard({ job, pipeline, onRefresh, onLog, compact = false
           <p className="text-[11px] text-muted">Qualify uses a five-point scale.</p>
         </div>
       ) : null}
-      {!running && (attempt?.status === "interrupted" || retryId) && (
-        <p role="status" className="mt-2 text-xs text-amber-700 dark:text-amber-300">
-          {retryId
-            ? "Preparation stopped. Retry to pick up from the work already saved."
-            : "Preparation was interrupted. Check the saved work and run the unfinished step."}
-        </p>
-      )}
     </div>
   );
 }

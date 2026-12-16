@@ -83,15 +83,21 @@ def test_extract_js_groups_checkboxes_in_a_live_page():
         <label><input type="checkbox" name="h3">Conference or Meetup</label>
       </fieldset>
     </form>"""
-    try:
-        with sync_api.sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
+    import os
+    endpoint = os.environ.get("OPENROLE_TEST_BROWSER_CDP")
+    with sync_api.sync_playwright() as p:
+        try:
+            browser = p.chromium.connect_over_cdp(endpoint) if endpoint else p.chromium.launch(headless=True)
+        except sync_api.Error as exc:
+            if endpoint:
+                raise
+            pytest.skip(f"no browser: {exc}")
+        try:
             page = browser.new_page()
             page.set_content(html)
             fields = extract_form_fields(page)["fields"]
+        finally:
             browser.close()
-    except Exception as exc:  # noqa: BLE001
-        pytest.skip(f"no browser: {exc}")
     assert questions_for_draft(fields) == [
         "Location",
         "How did you hear about Notion? [Glassdoor | Notion Blog | Conference or Meetup]",

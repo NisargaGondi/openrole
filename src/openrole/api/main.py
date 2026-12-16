@@ -25,6 +25,7 @@ from openrole.api.routes import (
     settings,
     inbox,
     daily,
+    notifications,
 )
 from openrole.api import build_info as _build_info  # noqa: F401 - fingerprints the code this process started with
 from openrole.db.session import init_db
@@ -37,7 +38,35 @@ async def lifespan(_app: FastAPI):
     sanitize_playwright_browsers_path()
     init_db()
     _start_recovery()
+    _start_warmup()
     yield
+
+
+def _start_warmup() -> None:
+    """Fill the shortlist cache in the background so the first Jobs and Signal
+    loads after a restart are not 5-8 s (each role's checks run once, then cached)."""
+    import threading
+
+    def run() -> None:
+        import logging
+        import time
+
+        from sqlalchemy import select
+
+        from openrole.agents.shortlist import assess_job_cached
+        from openrole.db.models import Job
+        from openrole.db.session import session_scope
+
+        time.sleep(1)
+        try:
+            with session_scope() as session:
+                for job in session.scalars(select(Job)):
+                    assess_job_cached(job)
+        except Exception:  # noqa: BLE001 - a warm-up must never stop the API
+            logging.getLogger(__name__).exception("cache warm-up failed")
+
+    if os.environ.get("OPENROLE_SKIP_RECOVERY") != "1":  # tests set this: no background threads
+        threading.Thread(target=run, name="cache-warmup", daemon=True).start()
 
 
 def _start_recovery() -> None:
@@ -90,6 +119,7 @@ app.include_router(autopilot.router, prefix="/api")
 app.include_router(outreach_queue.router, prefix="/api")
 app.include_router(inbox.router, prefix="/api")
 app.include_router(daily.router, prefix="/api")
+app.include_router(notifications.router, prefix="/api")
 
 
 @app.get("/api/health")
@@ -103,6 +133,21 @@ def health() -> dict:
                      "build_status", "reply_drafts"],
         "build": build_status(),
     }
+
+
+@app.middleware("http")
+async def _track_long_requests(request, call_next):
+    """Count long POSTs so a restart waits for them (see busy_reasons)."""
+    from openrole.api.build_info import request_label, track_request, untrack_request
+
+    label = request_label(request.method, request.url.path)
+    if label is None:
+        return await call_next(request)
+    token = track_request(label)
+    try:
+        return await call_next(request)
+    finally:
+        untrack_request(token)
 
 
 @app.post("/api/admin/restart")

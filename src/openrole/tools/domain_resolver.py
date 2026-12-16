@@ -25,8 +25,18 @@ _GENERIC_DOMAINS = frozenset(
         "workday.com",
         "joinhandshake.com",
         "app.careershift.com",
+        # Free mail: never a company's domain (guessed addresses would go to strangers).
+        "gmail.com",
+        "googlemail.com",
+        "outlook.com",
+        "hotmail.com",
+        "icloud.com",
+        "proton.me",
+        "protonmail.com",
     }
 )
+# A pasted job with no employer name: nothing to resolve.
+_PLACEHOLDER_COMPANIES = frozenset({"", "unknown", "unknown company", "n/a", "na", "company", "confidential"})
 
 
 @dataclass(frozen=True)
@@ -45,6 +55,8 @@ def resolve_company_domain(
     raw_payload: dict[str, Any] | None = None,
 ) -> DomainResolution | None:
     """Best-effort company domain for Apollo people search."""
+    if (company_name or "").strip().casefold() in _PLACEHOLDER_COMPANIES and not existing_domain:
+        return None
     if existing_domain:
         clean = apollo_client.normalize_domain(existing_domain)
         if _is_plausible_domain(clean):

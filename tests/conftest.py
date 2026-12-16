@@ -66,6 +66,9 @@ def _isolate_env_from_dotenv(monkeypatch, tmp_path):
     import openrole.agents.inbox_sync as inbox_sync
 
     monkeypatch.setattr(inbox_sync, "_state_path", lambda: tmp_path / "inbox_sync_state.json")
+    import openrole.api.activity_store as activity_store
+
+    monkeypatch.setattr(activity_store, "_PATH", tmp_path / "activity.jsonl")
     import openrole.scheduler.daily as daily
 
     monkeypatch.setattr(daily, "_digest_path", lambda: tmp_path / "daily_digest.json")

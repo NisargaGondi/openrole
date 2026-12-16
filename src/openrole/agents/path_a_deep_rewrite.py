@@ -25,7 +25,7 @@ from openrole.agents.document_factory import (
     onpage_ml_template_path,
 )
 from openrole.agents.evidence_pack import build_evidence_pack
-from openrole.agents.resume_optimizer import _analyze_with_llm, _parse_json
+from openrole.agents.resume_optimizer import ResumeOptimizerError, _analyze_with_llm, _parse_json
 from openrole.agents.resume_selection import select_strongest_analysis
 from openrole.config import get_settings
 from openrole.db.models import Job
@@ -111,6 +111,7 @@ def prepare_path_a_apply_resume(
     updated_summary = ""
     gaps_feedback: list[str] = []
     evaluation_rounds: list[dict[str, Any]] = []
+    previous_score: int | None = None
 
     for round_i in range(iters):
         payload = _llm_build_cv_payload(
@@ -158,15 +159,15 @@ def prepare_path_a_apply_resume(
         root = career_ops_root()
         if root and (root / "cv.md").is_file():
             cv_md = (root / "cv.md").read_text(encoding="utf-8", errors="replace")
-        last_gate = fact_gate_document(
+        last_gate = _clean_gate(fact_gate_document(
             html_path.read_text(encoding="utf-8"),
             cv_md or evidence["text"][:20_000],
-        )
+        ))
         blocked_feedback: list[str] = []
         if last_gate.get("verdict") == "block":
             blocked_feedback.append(
                 "fact_gate: remove or reword these unsupported claims: "
-                f"{last_gate.get('invented') or last_gate}"
+                f"{_gate_issues(last_gate)}"
             )
 
         _render_pdf(html_path, pdf_path)
@@ -221,6 +222,12 @@ def prepare_path_a_apply_resume(
 
         if updated_score >= green and last_gate.get("verdict") != "block":
             break
+        # Another round only helps if the last one moved the score; a flat score
+        # (72 → 72 → 72) cost two extra minutes and changed nothing.
+        # Stop when a round gains under 3 points: each round is ~50 s and two LLM calls.
+        if previous_score is not None and updated_score < previous_score + 3 and last_gate.get("verdict") != "block":
+            break
+        previous_score = updated_score
 
     # Persist HTML/PDF to the job, then vault-export. Local artifacts are the source of truth.
     pack = {
@@ -266,7 +273,7 @@ def prepare_path_a_apply_resume(
         "evaluation_rounds": evaluation_rounds,
         "fact_gate": {
             "verdict": last_gate.get("verdict"),
-            "invented": last_gate.get("invented") or [],
+            "invented": _gate_issues(last_gate),
         },
         "layout": {
             "ok": bool(layout_meta.get("ok")),
@@ -321,6 +328,27 @@ def prepare_path_a_apply_resume(
     trigger_vault_export(job_id=job_id)
 
     return {"status": "ok", "job_id": job_id, "apply_resume": pack}
+
+
+def _gate_issues(gate: dict[str, Any]) -> list[str]:
+    """Every claim the fact check could not find in your resume, as readable strings."""
+    issues = [str(x) for x in gate.get("invented") or []]
+    for item in (gate.get("unsupportedFacts") or []) + (gate.get("forbidden") or []):
+        issues.append(str(item.get("value") if isinstance(item, dict) else item))
+    return issues
+
+
+def _clean_gate(gate: dict[str, Any]) -> dict[str, Any]:
+    """Drop word fragments the checker splits off hyphenated phrases ("human-" from
+    "human-in-the-loop"); block only on what remains."""
+    gate = dict(gate or {})
+    kept = [f for f in gate.get("unsupportedFacts") or []
+            if not (isinstance(f, dict) and (len(str(f.get("value") or "").strip()) < 3
+                                             or str(f.get("value") or "").strip().endswith("-")))]
+    gate["unsupportedFacts"] = kept
+    if gate.get("verdict") == "block" and not _gate_issues(gate):
+        gate["verdict"] = "pass"
+    return gate
 
 
 def _llm_build_cv_payload(
@@ -386,7 +414,22 @@ def _llm_build_cv_payload(
             job_id=job_id,
         )
     )
-    data = _parse_json(str(response.content))
+    try:
+        data = _parse_json(str(response.content))
+    except (ValueError, ResumeOptimizerError):
+        data = None
+    if not isinstance(data, dict):
+        # Malformed JSON now and then; one more try before failing the rewrite.
+        response = model.invoke(
+            inject_vault_context(
+                [SystemMessage(content=system), HumanMessage(content=json.dumps(human)[:100_000])],
+                job_id=job_id,
+            )
+        )
+        try:
+            data = _parse_json(str(response.content))
+        except (ValueError, ResumeOptimizerError) as exc:
+            raise PathARewriteError(f"The model returned malformed resume JSON twice: {exc}") from exc
     if not isinstance(data, dict):
         raise PathARewriteError("LLM did not return a CV JSON object")
 

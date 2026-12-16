@@ -6,7 +6,7 @@ import html
 import re
 from typing import Any
 
-from openrole.db.models import Contact, Job, Outreach, JOB_STATUS_LABELS
+from openrole.db.models import JOB_STATUS_LABELS, Contact, Job, JobStatus, Outreach
 from openrole.db.repository import best_resume_report
 from openrole.agents.job_rank_signals import job_rank_signals
 
@@ -253,54 +253,17 @@ def job_to_dict(job: Job, *, list_view: bool = False) -> dict[str, Any]:
             "application_draft": application_draft or None,
         }
     )
+    from openrole.agents.readiness import readiness
+
+    base["readiness"] = readiness(job, running=active, attempt_status=attempt.get("status"))
     return base
 
 
-_SHORTLIST_CACHE: dict[tuple[str, bytes], str] = {}
-# Every payload field assess_shortlist reads (shortlist.source_description,
-# has_verified_employer_text, the location check).
-_SHORTLIST_RAW_KEYS = (
-    "source_job_description", "descriptionHtml", "content", "descriptionPlain", "description", "llm_enrich",
-    "jd_missing", "source_refresh", "jd_enriched", "source_job_employer_verified", "source_job_locations",
-)
-
-
 def list_shortlist_status(job: Job, raw: dict[str, Any]) -> str:
-    """Shortlist status for list views, cached by a hash of everything it depends on.
+    """Shortlist status for list views (cached; see shortlist.assess_job_cached)."""
+    from openrole.agents.shortlist import assess_job_cached
 
-    Assessing every role on each GET /api/jobs was 0.84 s of a 1.0 s request
-    (regex checks over 400 descriptions); hashing the inputs costs a few ms.
-    The key covers the job's text, locations and source, the payload fields
-    above, the graduation and experience settings, and config/scout_fit.yml.
-    """
-    import hashlib
-    import json
-
-    from openrole.agents.fit_model import _CONFIG_PATH
-    from openrole.agents.shortlist import assess_shortlist
-    from openrole.config import get_settings
-
-    settings = get_settings()
-    try:
-        config_mtime = _CONFIG_PATH.stat().st_mtime
-    except OSError:
-        config_mtime = None
-    inputs = json.dumps(
-        [job.title, job.description, job.locations, str(job.source_platform), settings.candidate_graduation,
-         settings.candidate_years_experience, config_mtime, {k: raw.get(k) for k in _SHORTLIST_RAW_KEYS}],
-        sort_keys=True, default=str,
-    )
-    key = (job.id, hashlib.blake2b(inputs.encode(), digest_size=16).digest())
-    status = _SHORTLIST_CACHE.get(key)
-    if status is None:
-        status = assess_shortlist(
-            title=job.title, description=job.description, locations=job.locations, raw=raw,
-            source_platform=job.source_platform, settings=settings,
-        ).status
-        if len(_SHORTLIST_CACHE) > 20_000:
-            _SHORTLIST_CACHE.clear()
-        _SHORTLIST_CACHE[key] = status
-    return status
+    return assess_job_cached(job, raw).status
 
 
 def job_to_list_dict(job: Job) -> dict[str, Any]:
@@ -354,9 +317,21 @@ def job_to_list_dict(job: Job) -> dict[str, Any]:
         "interview_prep": _without_empty(_slim_interview_prep(raw.get("interview_prep"))),
         "followups": _slim_followups(raw.get("followups")),
         "application_draft": isinstance(draft, dict) and bool(draft),
+        "attention": _list_attention(raw, draft, job.status),
     }
     card.update(_without_empty(optional))
     return card
+
+
+def _list_attention(raw: dict[str, Any], draft: Any, status: JobStatus) -> str | None:
+    """A cheap flag for the Jobs list: something about this role needs the user."""
+    if isinstance(raw.get("submit_unconfirmed"), dict) and raw["submit_unconfirmed"]:
+        return "submit_unconfirmed"
+    if not (isinstance(draft, dict) and draft) and (raw.get("application_package") or {}).get("error"):
+        return "prep_failed"
+    if status == JobStatus.DISCOVERED and (raw.get("pipeline_attempt") or {}).get("status") in {"cancelled", "failed"}:
+        return "paused"
+    return None
 
 
 def contact_to_dict(
@@ -461,16 +436,15 @@ def pipeline_state_for_job(
         n_contacts = int(contact_count or 0)
         researched = int(researched_count or 0)
     raw = job.raw_payload or {}
-    resume_report = best_resume_report(raw)
-    resume_analyses = raw.get("resume_analyses") or {}
-    has_resume = bool(resume_analyses) or bool(resume_report)
+    from openrole.db.repository import tailored_resume_state
+
+    # "Resume" is done only when the fact-checked tailored resume exists; a
+    # match analysis alone (Scout makes those) does not count.
+    resume_state = tailored_resume_state(raw)
     has_evaluation = bool(raw.get("evaluation")) and not bool(
         (raw.get("evaluation") or {}).get("error")
         if isinstance(raw.get("evaluation"), dict)
         else False
-    )
-    has_documents = bool((raw.get("documents") or {}).get("tailored_pdf_path")) or bool(
-        (raw.get("documents") or {}).get("html_path")
     )
     # Step 7: apply assist form draft only — interview prep is a separate artifact.
     has_apply_assist = bool(raw.get("application_draft"))
@@ -481,7 +455,7 @@ def pipeline_state_for_job(
         "research": "done" if n_contacts and researched >= n_contacts else "pending",
         "outreach": "done" if draft_count else "pending",
         # Step 6: resume analysis / tailored docs
-        "apply": "done" if has_resume or has_documents else "pending",
+        "apply": "done" if resume_state == "done" else "review" if resume_state == "needs_review" else "pending",
         # Step 7: ATS form draft answers (interview prep does not complete this)
         "apply_assist": "done" if has_apply_assist else "pending",
     }
