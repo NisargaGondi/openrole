@@ -23,6 +23,8 @@ export type PipelineStreamOpts = {
   run_application_prep?: boolean;
   /** Continue past dealbreakers; the choice is saved on the role. */
   override_hard_stops?: boolean;
+  /** Research and draft this one person, ignoring the per-role cap. */
+  contact_id?: string;
 };
 
 export type PipelineProgress = {
@@ -149,6 +151,7 @@ export function streamPipeline(
   if (opts.run_qualify) q.set("run_qualify", "true");
   if (opts.run_application_prep) q.set("run_application_prep", "true");
   if (opts.override_hard_stops) q.set("override_hard_stops", "true");
+  if (opts.contact_id) q.set("contact_id", opts.contact_id);
   if (opts.resume_labels?.length) {
     q.set("resume_labels", opts.resume_labels.join(","));
   } else if (opts.resume_label) {

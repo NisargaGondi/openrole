@@ -54,12 +54,12 @@ def _person(company_id: str, name: str, tier: str = "", **meta) -> str:
         return person.id
 
 
-def _draft(job_id: str, contact_id: str, status=OutreachStatus.DRAFT, **notes) -> str:
+def _draft(job_id: str, contact_id: str, status=OutreachStatus.DRAFT, channel=OutreachChannel.LINKEDIN, **notes) -> str:
     with session_scope() as s:
         row = Outreach(
             contact_id=contact_id,
             job_id=job_id,
-            channel=OutreachChannel.LINKEDIN,
+            channel=channel,
             body="Hi, quick question about the role.",
             status=status,
             validation_notes={"voice_issues": [], **notes},
@@ -151,6 +151,37 @@ def test_outreach_prep_drafts_only_the_warmest_and_says_who_waits():
     assert set(out["contact_ids"]) == {ids["alum"], ids["manager"], ids["exec"]}
 
 
+def test_sent_email_frees_the_slot_when_the_linkedin_note_remains():
+    from openrole.graph.nodes.people import prepare_outreach_node
+    from openrole.schemas.pipeline import PipelineOptions
+
+    init_db()
+    company_id, job_id = _role()
+    ids = _people(company_id)
+    with session_scope() as s:
+        for contact in s.query(Contact).all():
+            contact.metadata_json = {**contact.metadata_json, "source_job_ids": [job_id]}
+    _draft(job_id, ids["recruiter"], channel=OutreachChannel.EMAIL, status=OutreachStatus.SENT)
+    _draft(job_id, ids["recruiter"])
+    _draft(job_id, ids["alum"])
+    _draft(job_id, ids["manager"])
+    out = prepare_outreach_node({"job_id": job_id, "pipeline_options": PipelineOptions().to_state_dict()})
+    assert ids["recruiter"] not in out["contact_ids"]
+    assert set(out["contact_ids"]) == {ids["alum"], ids["manager"], ids["exec"]}
+
+    focused = prepare_outreach_node({
+        "job_id": job_id,
+        "pipeline_options": PipelineOptions(focus_contact_ids=[ids["engineer"]]).to_state_dict(),
+    })
+    assert focused["contact_ids"] == [ids["engineer"]]
+    blocked = prepare_outreach_node({
+        "job_id": job_id,
+        "pipeline_options": PipelineOptions(focus_contact_ids=[ids["recruiter"]]).to_state_dict(),
+    })
+    assert blocked["contact_ids"] == []
+    assert "already has a sent message" in blocked["warnings"][0]
+
+
 def test_today_list_counts_down_with_sends(monkeypatch):
     from openrole.api.routes.outreach_queue import outreach_queue
 
@@ -162,14 +193,14 @@ def test_today_list_counts_down_with_sends(monkeypatch):
     drafts = {key: _draft(job_id, ids[key]) for key in ("recruiter", "alum", "manager")}
     queue = outreach_queue()
     assert queue["today"] == {"target": 2, "sent": 0}
-    assert {p["contact_name"] for p in queue["top_picks"]} == {"Rita Rec", "Al Alum"}
+    assert {p["contact_name"] for p in queue["top_picks"]} == {"Rita Rec"}
 
     with session_scope() as s:
         from openrole.db.repository import update_outreach_status
 
         update_outreach_status(s, drafts["recruiter"], OutreachStatus.SENT)
     queue = outreach_queue()
-    assert queue["today"] == {"target": 2, "sent": 1} and len(queue["top_picks"]) == 1
+    assert queue["today"] == {"target": 2, "sent": 1} and not queue["top_picks"]
 
 
 def test_sent_today_counts_first_messages_marked_today():

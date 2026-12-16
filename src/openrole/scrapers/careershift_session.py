@@ -22,6 +22,10 @@ from openrole.scrapers.careershift_client import (
     _skip_detail_enrichment,
     _soft_reset_between_queries,
     _wait_for_results,
+    _verified_candidate,
+    _same_person_name,
+    _display_name,
+    _employer_key,
     to_ranking_person,
 )
 from openrole.scrapers.careershift_auth import session_is_ready
@@ -168,11 +172,33 @@ async def execute_contact_search_batch(
 
         parsed = _prioritize_parsed_contacts(
             parsed,
-            contact_name=query.get("contact_name"),
+            contact_name=query.get("target_name") or query.get("contact_name"),
             company_name=query.get("company_name"),
             contact_title=query.get("contact_title"),
         )
 
+        target = query.get("target_name")
+        if target:
+            diagnostic = query.get("diagnostic")
+            initial = parsed
+            # The company feed can arrive before the actual name query.
+            match = _verified_candidate(parsed, target, active_company["name"], query.get("contact_title"))
+            def exact_profiles(rows):
+                return [r for r in rows if _same_person_name(target, _display_name(r))
+                        and _employer_key(r.get("company")) == _employer_key(active_company["name"])]
+
+            if not match and not exact_profiles(initial):
+                parsed = await _parse_results_from_dom(page, max_results=30)
+                match = _verified_candidate(parsed, target, active_company["name"], query.get("contact_title"))
+            if diagnostic is not None:
+                same = [r for r in initial + parsed if _same_person_name(target, _display_name(r))]
+                diagnostic.update(results=max(len(initial), len(parsed)), name_matches=bool(same),
+                                  employer_match=bool(match),
+                                  ambiguous=not match and len(exact_profiles(parsed)) > 1)
+            if not match:
+                continue
+            parsed = [match]
+        before_detail = len(captured)
         max_detail = 0
         if query.get("force_detail"):
             max_detail = min(int(query.get("max_detail") or 1), _MAX_DETAIL_PER_QUERY)
@@ -184,11 +210,21 @@ async def execute_contact_search_batch(
                 parsed,
                 max_detail=max_detail,
                 budget=budget,
-                prefer_name=query.get("contact_name"),
+                prefer_name=query.get("target_name") or query.get("contact_name"),
+                targeted=bool(query.get("target_name")),
+                diagnostic=query.get("diagnostic"),
                 prefer_company=query.get("company_name"),
                 prefer_title=query.get("contact_title"),
             )
 
+        if target and not parsed[0].get("email"):
+            # Detail JSON can carry the address even when the panel lacks a heading.
+            for item in captured[before_detail:]:
+                if (item.get("email") and item.get("careershift_id")
+                        and item["careershift_id"] == parsed[0].get("careershift_id")
+                        and _verified_candidate([item], target, active_company["name"], query.get("contact_title"))):
+                    parsed[0]["email"] = item["email"]
+                    break
         max_results = int(query.get("max_results") or 15)
         for row in parsed[:max_results]:
             if budget.expired:

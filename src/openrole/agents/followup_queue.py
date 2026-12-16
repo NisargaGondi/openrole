@@ -104,6 +104,8 @@ def _recipient(session, job: Job) -> dict[str, Any]:
 
 
 def due_followups(*, window_days: int = WINDOW_DAYS, nudge_after_days: int = NUDGE_AFTER_DAYS) -> dict[str, Any]:
+    from openrole.agents.application_review import application_review
+
     today = _local_today()
     oldest = today - timedelta(days=window_days)
     due: list[dict[str, Any]] = []
@@ -114,6 +116,9 @@ def due_followups(*, window_days: int = WINDOW_DAYS, nudge_after_days: int = NUD
     with session_scope() as session:
         jobs = session.scalars(select(Job).where(Job.status.in_(_FOLLOWUP_JOB_STATUSES))).all()
         for job in jobs:
+            review = application_review(job, today)
+            if review["paused"]:
+                continue
             followups = (job.raw_payload or {}).get("followups") or {}
             items = followups.get("items") if isinstance(followups, dict) else None
             if not items:
@@ -190,6 +195,8 @@ def due_followups(*, window_days: int = WINDOW_DAYS, nudge_after_days: int = NUD
         seen_contacts: set[str] = set()
         sent_rows = sorted(sent_rows, key=lambda r: _sent_at(r[0]) or date.min, reverse=True)
         for outreach, contact, job in sent_rows:
+            if application_review(job, today)["paused"]:
+                continue
             notes = outreach.validation_notes or {}
             if contact.id in replied_contacts or contact.id in seen_contacts:
                 continue

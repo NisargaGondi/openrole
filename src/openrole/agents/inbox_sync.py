@@ -32,6 +32,7 @@ from typing import Any, Iterable
 from openrole.integrations.gmail_reader import MailMessage, MailSource
 
 ATS_SENDERS = (
+    "amazon.jobs",
     "ashbyhq.com", "greenhouse-mail.io", "greenhouse.io", "lever.co", "myworkday.com", "myworkdayjobs.com",
     "smartrecruiters.com", "icims.com", "workablemail.com", "workable.com", "jobvite.com", "successfactors.com",
     "taleo.net", "rippling.com", "dover.com", "gem.com", "bamboohr.com", "breezy.hr", "recruitee.com",
@@ -47,14 +48,21 @@ _IGNORE = re.compile(
     r"invitation: |accepted: |declined: ",
     re.I,
 )
+_CLOSED = re.compile(
+    r"\b(?:role|position|opening|requisition|job) (?:is (?:now )?|was |has (?:now )?been )"
+    r"(?:closed|filled|cancelled|canceled|no longer (?:available|open))\b|"
+    r"\b(?:we|our team) (?:have |has )?(?:already )?(?:filled|closed|cancelled|canceled) (?:this|the) (?:position|role|opening)\b|"
+    r"\bno longer hiring for (?:the|this) (?:position|role)\b", re.I,
+)
 _REJECT = re.compile(
     r"decided not to (?:move|proceed|pursue|advance)|not (?:to )?(?:be )?(?:move|moving) forward|"
     r"(?:will|won'?t|would) not be (?:moving|proceeding|advancing)|won'?t be (?:moving|proceeding)|"
     r"decided to (?:move forward|proceed|go|continue) with (?:other|another|candidates|applicants)|"
     r"pursue other candidates|other candidates (?:whose|who)|(?:has|have) not been selected|were not selected|"
-    r"no longer (?:under consideration|being considered)|position has (?:now )?been filled|regret to inform|"
+    r"no longer (?:under consideration|being considered)|your application (?:was|has been) (?:declined|unsuccessful)|"
     r"unable to (?:offer you|move forward)|not (?:a|the right) (?:fit|match) (?:for|at) this time|"
-    r"unfortunately,? (?:we|after|the|this|your)",
+    r"not (?:be )?(?:pursuing|advancing|proceeding with) your (?:application|candidacy)|"
+    r"decided (?:to )?not to continue with your application|will not be considered further",
     re.I,
 )
 _ASSESS = re.compile(
@@ -89,6 +97,7 @@ _LI_ACCEPT = re.compile(r"^(?P<name>.+?) (?:has )?accepted your invitation|^you(
 _LI_MESSAGE = re.compile(r"^(?:new message from (?P<n2>.+)|(?P<name>.+?) (?:sent you a (?:new )?message|"
                          r"just messaged you|messaged you|replied to your message))", re.I)
 _ROLE_PATTERNS = (
+    re.compile(r"(?:position of|position for|role of)\s+(?P<role>[^.\n]{4,140}?)\s*\((?:job\s*)?ID:\s*\d+\)", re.I),
     re.compile(r"follow-?up for (?P<role>[^|]{4,120})\|", re.I),
     re.compile(r"(?:application|applying|applied|apply|interest) (?:to|for|in) (?:the |our )?(?:position of )?"
                r"(?P<role>(?:(?!\b(?:apply|applying|applied|application)\b)[^.\n|]){4,110}?) "
@@ -157,13 +166,20 @@ def _strong(regex: re.Pattern[str], text: str) -> bool:
     return False
 
 
+def _body(msg):
+    body = (msg.text or msg.snippet or "")[:4000]
+    return re.split(r"(?im)^(?:>|\s*On .{1,240} wrote:|[- ]*Original Message[- ]*$)", body)[0].replace("’", "'")
+
+
 def classify(msg: MailMessage) -> str:
-    """rejection | assessment | interview | incomplete | confirmation | ignore | other"""
+    """closure | rejection | assessment | interview | incomplete | confirmation | ignore | other"""
     head = f"{msg.subject}\n{msg.snippet}"
-    text = f"{msg.subject}\n{msg.text or msg.snippet}"[:4000]
+    text = f"{msg.subject}\n{_body(msg)}"
     if _IGNORE.search(msg.subject or ""):
         return "ignore"
-    if _REJECT.search(text):
+    if _strong(_CLOSED, text):
+        return "closure"
+    if _strong(_REJECT, text):
         return "rejection"
     if _INCOMPLETE.search(head):
         return "incomplete"
@@ -179,7 +195,7 @@ def classify(msg: MailMessage) -> str:
 def extract_role(msg: MailMessage, *, own_names: set[str] | None = None) -> str | None:
     """The role named in the email ("Follow-Up for Red Team Engineer | Nisarga" -> "Red Team Engineer")."""
     own = {n.casefold() for n in (own_names or set())}
-    for source in (msg.subject or "", (msg.text or msg.snippet or "")[:4000]):  # Workday headers run long
+    for source in (msg.subject or "", _body(msg)):  # Workday headers run long
         source = re.sub(r"\b(req|no|nr)\.\s*", r"\1 ", source, flags=re.I)  # "Req. 2007121" must not end a sentence
         for pattern in _ROLE_PATTERNS:
             for match in pattern.finditer(source):
@@ -226,7 +242,7 @@ class _CompanyIndex:
     def match(self, msg: MailMessage, *, home: frozenset[str] = frozenset()) -> str | None:
         sender_domain = msg.sender.rsplit("@", 1)[-1]
         for dom, company_id in self.domains.items():
-            if dom in home:  # your own school/mailbox domain is not an employer's mail
+            if dom in home or dom in ATS_SENDERS or any(dom.endswith("." + ats) for ats in ATS_SENDERS):  # your own school/mailbox domain is not an employer's mail
                 continue
             if sender_domain == dom or sender_domain.endswith("." + dom):
                 return company_id
@@ -521,8 +537,9 @@ _REQ_TOKEN = re.compile(r"\b(?:R\d{5,7}|JR\d{5,8})\b|\breq(?:uisition)?\.?\s*#?\
 
 def req_ids(msg: MailMessage) -> set[str]:
     """Requisition numbers in the email (R160087, JR0281130, Req. 2024998, (3078849))."""
-    out = set()
-    for m in _REQ_TOKEN.finditer(f"{msg.subject}\n{msg.text or msg.snippet or ''}"):
+    text = f"{msg.subject}\n{_body(msg)}"
+    out = set(re.findall(r"\b(?:job\s+|requisition\s+)?ID:\s*(\d{5,10})\b", text, re.I))
+    for m in _REQ_TOKEN.finditer(text):
         out.add((m.group(1) or m.group(2) or m.group(0)).lower())
     return out
 
@@ -530,11 +547,24 @@ def req_ids(msg: MailMessage) -> set[str]:
 def _job_for(jobs: list[Any], kind: str, role: str | None, reqs: set[str] | None = None) -> tuple[Any | None, float]:
     from openrole.agents.jd_enrich import title_match
 
-    if reqs:  # the posting's own number beats any title guess
-        hits = [j for j in jobs if any(re.search(rf"(?<![a-z0-9]){re.escape(r)}(?![0-9])",
-                                                 f"{j.source_url or ''} {j.apply_url or ''}".lower()) for r in reqs)]
+    negative = kind in {"closure", "rejection"}
+    if reqs:
+        def by_id(job):
+            urls = f"{job.source_url or ''} {job.apply_url or ''}".lower()
+            return any(re.search(rf"(?<![a-z0-9]){re.escape(r)}(?![a-z0-9])", urls) for r in reqs) or any(
+                s.get("kind") == "confirmation" and s.get("confidence") == "strong"
+                and reqs.intersection(s.get("req_ids") or []) for s in (getattr(job, "raw_payload", None) or {}).get("email_signals") or [])
+        hits = [j for j in jobs if by_id(j)]
         if len(hits) == 1:
             return hits[0], 1.0
+        if len(hits) > 1:
+            return None, 0.0
+    if negative and role and not reqs:
+        exact = [j for j in jobs if _norm(j.title) == _norm(role)]
+        if len(exact) == 1:
+            return exact[0], 1.0
+        if exact:
+            return None, 0.0
     if role:
         bare = _bare_role(role)
         scored = sorted(((max(title_match(role, j.title or ""), title_match(bare, _bare_role(j.title or ""))), j)
@@ -543,15 +573,15 @@ def _job_for(jobs: list[Any], kind: str, role: str | None, reqs: set[str] | None
             best = [j for s, j in scored if s == scored[0][0]]
             if len(best) > 1:  # same title posted twice: the one he is already moving on
                 best = [j for j in best if j.status.value in ("applied", "assessment", "interviewing")] or best
-            return (best[0], scored[0][0]) if len(best) == 1 else (None, 0.0)
+            return (best[0], min(0.7, scored[0][0]) if negative or reqs else scored[0][0]) if len(best) == 1 else (None, 0.0)
         return None, 0.0
     active = [j for j in jobs if j.status.value in ("applied", "assessment", "interviewing")]
-    if kind in ("rejection", "assessment", "interview", "confirmation") and len(active) == 1:
-        return active[0], 1.0
+    if len(active) == 1 and (negative or kind in ("assessment", "interview", "confirmation")):
+        return active[0], 0.6 if negative or reqs else 1.0
     # Already closed (rejected/offer): file the email there; closed statuses never move.
     closed = [j for j in jobs if j.status.value in ("rejected", "offer")]
     if not active and len(closed) == 1:
-        return closed[0], 0.75
+        return closed[0], 0.6 if negative else 0.75
     return None, 0.0
 
 
@@ -602,13 +632,25 @@ def _sync_applications(session, source: MailSource, result: dict[str, Any], *, s
             continue
         company_id = index.match(msg, home=home)
         role = extract_role(msg, own_names=own_names)
+        pool = jobs_by_company.get(company_id, [])
+        domain = msg.sender.rsplit("@", 1)[-1].lower()
+        if domain == "amazon.jobs" or domain.endswith(".amazon.jobs"):
+            pool = [job for cid, name in names.items()
+                    if name.casefold() in {"amazon", "amazon science", "prime video & amazon mgm studios", "amazon web services"}
+                    for job in jobs_by_company.get(cid, [])]
+            company_id = next((cid for cid, name in names.items() if name.casefold() == "amazon"), None)
+            if pool and not company_id:
+                company_id = pool[0].company_id
         if company_id is None:
+            if kind == "closure":
+                result["unmatched"].append({"kind": kind, "subject": msg.subject[:120],
+                                            "from": msg.sender_name or msg.sender, "at": msg.date.isoformat()})
             if kind in ("confirmation", "rejection", "assessment", "interview"):
                 result["unmatched"].append({"kind": kind, "from": msg.sender_name or msg.sender,
                                             "subject": msg.subject[:120], "at": msg.date.isoformat()})
                 _note_untracked(untracked, msg, kind, role, company_name=extract_company(msg), company_id=None)
             continue
-        job, score = _job_for(jobs_by_company.get(company_id, []), kind, role, req_ids(msg))
+        job, score = _job_for(pool, kind, role, req_ids(msg))
         if job is None:
             result["unmatched"].append({"kind": kind, "from": msg.sender_name or msg.sender, "subject": msg.subject[:120],
                                         "at": msg.date.isoformat(), "company_known": True})
@@ -618,17 +660,32 @@ def _sync_applications(session, source: MailSource, result: dict[str, Any], *, s
         job = job_for_payload_update(session, job.id) or job
         raw = dict(job.raw_payload or {})
         signals = list(raw.get("email_signals") or [])
-        if any(s.get("message_id") == msg.id for s in signals):
-            continue
+        previous = next((s for s in signals if s.get("message_id") == msg.id), None)
+        if previous:
+            if previous.get("kind") == kind and (previous.get("confidence") == "strong" or score < 0.75):
+                continue
+            if previous.get("kind") != kind and (kind not in {"closure", "rejection"} or score < 0.75):
+                continue
+            signals.remove(previous)
         current = job.status.value
         target = _TARGET.get(kind)
         strong = score >= 0.75
+        if kind in {"rejection", "closure"}:
+            from openrole.agents.application_review import local_day, strong_signals
+
+            applied = local_day((raw.get("tracker") or {}).get("applied_at"))
+            if (applied and msg.date.astimezone().date() < applied) or any(
+                s.get("kind") in {"confirmation", "interview", "assessment"}
+                and datetime.fromisoformat(s["at"]).timestamp() > msg.date.timestamp()
+                for s in strong_signals(raw) if s.get("message_id") != msg.id
+            ):
+                strong = False
         change = None
-        if target and strong and current not in ("offer", "rejected") and (
+        if target and strong and current not in ("offer", "rejected", "archived") and (
             _STATUS_RANK[target] > _STATUS_RANK.get(current, 0)
         ):
             change = f"{current}->{target}"
-        signal = _signal(msg, kind, source.account, role=role, match=round(score, 2),
+        signal = _signal(msg, kind, source.account, role=role, req_ids=sorted(req_ids(msg)), match=round(score, 2),
                          status_change=change, confidence="strong" if strong else "possible")
         signals.append(signal)
         raw["email_signals"] = signals[-30:]

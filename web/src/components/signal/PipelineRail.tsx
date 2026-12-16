@@ -21,11 +21,11 @@ const STEPS: {
 }[] = [
   { key: "role", label: "Role", description: "Posting and target", icon: Briefcase },
   { key: "qualify", label: "Qualify", description: "Fit score and posting status", icon: Target },
+  { key: "apply", label: "Resume", description: "Tailored resume", icon: FileText },
+  { key: "apply_assist", label: "Apply", description: "Submit your application", icon: ClipboardCheck },
   { key: "people", label: "People", description: "Recruiters and contacts", icon: Users },
   { key: "research", label: "Research", description: "Briefs and talking points", icon: Search },
-  { key: "outreach", label: "Outreach", description: "Email and LinkedIn drafts", icon: Mail },
-  { key: "apply", label: "Resume", description: "Tailored resume", icon: FileText },
-  { key: "apply_assist", label: "Apply", description: "Application answers", icon: ClipboardCheck },
+  { key: "outreach", label: "Outreach", description: "Reach out and record it", icon: Mail },
 ];
 
 type Props = {
@@ -45,7 +45,7 @@ export function PipelineRail({ pipeline, onStepClick, activeStep, fillHeight = f
     >
       <div className="mb-3 shrink-0 px-1">
         <div className="flex items-baseline justify-between gap-2">
-          <h2 className="text-sm font-semibold text-heading">Pipeline</h2>
+          <h2 className="text-sm font-semibold text-heading">Role progress</h2>
           <span className="text-[11px] tabular-nums text-muted">
             {doneCount} of {STEPS.length} done
           </span>

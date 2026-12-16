@@ -635,16 +635,16 @@ def batch_pipeline_counts_for_jobs(
         if job_id in out:
             out[job_id]["draft_count"] = int(cnt)
 
-    # Sent email outreach by job_id (People / Network — not LinkedIn)
-    for job_id, cnt in session.execute(
-        select(Outreach.job_id, func.count())
+    # Keep the email metric separate from role completion across both channels.
+    for job_id, channel, status, cnt in session.execute(
+        select(Outreach.job_id, Outreach.channel, Outreach.status, func.count())
         .where(Outreach.job_id.in_(job_ids))
-        .where(Outreach.channel == OutreachChannel.EMAIL)
-        .where(Outreach.status.in_((OutreachStatus.SENT, OutreachStatus.REPLIED)))
-        .group_by(Outreach.job_id)
+        .where(Outreach.status.in_((OutreachStatus.SENT, OutreachStatus.REPLIED, OutreachStatus.NO_RESPONSE)))
+        .group_by(Outreach.job_id, Outreach.channel, Outreach.status)
     ):
-        if job_id in out:
-            out[job_id]["sent_email_count"] = int(cnt)
+        out[job_id]["outreach_sent"] = 1
+        if channel == OutreachChannel.EMAIL and status != OutreachStatus.NO_RESPONSE:
+            out[job_id]["sent_email_count"] += int(cnt)
 
     company_ids = {j.company_id for j in jobs if j.company_id}
     if not company_ids:
@@ -1415,7 +1415,7 @@ def apply_careershift_email(
         # gmail.com or capgemini.com for a Google contact). Keep it for
         # reference but never make it the contact's actionable address.
         meta["careershift_email_mismatch"] = cleaned
-        meta["careershift_email_fetched_at"] = datetime.now(timezone.utc).isoformat()
+        meta["careershift_mismatch_at"] = datetime.now(timezone.utc).isoformat()
         contact.metadata_json = meta
         session.flush()
         return contact
@@ -1423,6 +1423,8 @@ def apply_careershift_email(
         meta["email_ai_guess"] = contact.email
     elif contact.email and not meta.get("email_ai_guess"):
         meta["email_ai_guess"] = contact.email
+    meta.pop("careershift_email_mismatch", None)
+    meta.pop("careershift_mismatch_at", None)
     meta["careershift_email"] = cleaned
     meta["careershift_search"] = True
     meta["needs_email"] = False
@@ -1491,7 +1493,7 @@ def list_careershift_email_examples(
     for contact, company in session.execute(stmt).all():
         meta = contact.metadata_json or {}
         raw = meta.get("careershift_email")
-        if not raw and meta.get("careershift_email_fetched_at") and contact.email:
+        if not raw and not meta.get("careershift_email_mismatch") and meta.get("careershift_email_fetched_at") and contact.email:
             raw = contact.email
         email = clean_email(str(raw or ""))
         if not email or not contact.full_name:
@@ -1611,10 +1613,11 @@ def update_job_status(session, job_id: str, status: JobStatus | str) -> Job:
             status="Applied",
             followup_autoseed_pending=True,
         )
-    if status not in (JobStatus.DISCOVERED, JobStatus.REVIEWING):
+    if status != prev and status not in (JobStatus.DISCOVERED, JobStatus.REVIEWING):
         # Every caller (Jobs, Gmail sync, guarded submit) keeps the board in step.
         # Discovered/Reviewing columns depend on sent outreach, so callers with
-        # that count sync those themselves.
+        # that count sync those themselves. Writing the same status again leaves
+        # the board alone: an applied role you moved to Reached out stays there.
         sync_kanban_column_from_job(session, job)
     session.flush()
     return job

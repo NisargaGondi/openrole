@@ -218,3 +218,21 @@ def test_guarded_submit_never_applies_twice_to_one_role_in_two_cities():
         twin_id, other_id = twin.id, other.id
     assert not _reserve_submit(twin_id)
     assert _reserve_submit(other_id)
+
+
+def test_saving_the_same_status_again_keeps_reached_out():
+    """What if an applied role I marked Reached out gets Applied written again? It dropped back to Applied."""
+    from openrole.db.repository import resolve_kanban_column, update_job_kanban_column, update_job_status
+
+    job_id = _seed_job(status=JobStatus.APPLIED)
+    with session_scope() as session:
+        update_job_kanban_column(session, job_id, "networks_reached")
+    with session_scope() as session:
+        update_job_status(session, job_id, JobStatus.APPLIED)
+    with session_scope() as session:
+        job = session.get(Job, job_id)
+        assert job.status == JobStatus.APPLIED
+        assert resolve_kanban_column(job) == "networks_reached"
+        # A real change still moves the board.
+        update_job_status(session, job_id, JobStatus.INTERVIEWING)
+        assert resolve_kanban_column(job) == "interview"

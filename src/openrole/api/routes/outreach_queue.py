@@ -14,7 +14,8 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import select, update
 
-from openrole.agents import draft_budget
+from openrole.agents import draft_budget, networking
+from openrole.agents.application_review import application_review
 from openrole.config import get_settings
 from openrole.db.models import Contact, Job, JobStatus, Outreach, OutreachChannel, OutreachStatus
 from openrole.db.session import session_scope
@@ -41,7 +42,6 @@ def _job_rank(job: Job) -> float:
         return 0.0
 
 
-_WARMTH_BONUS = {0: 30, 1: 20, 2: 10, 3: 5, 4: 0, 5: 0}
 TOP_PICKS = 8
 # Who answers (his sends, Dec 2026): recruiters 1 of 4, executives 1 of 21, engineers 0 of 66.
 warmth = draft_budget.warmth
@@ -49,37 +49,38 @@ warmth = draft_budget.warmth
 
 def top_picks(groups: list[dict[str, Any]], limit: int = TOP_PICKS) -> list[dict[str, Any]]:
     """The few drafts to send first: warm people on the best-fit roles, one per person."""
+    if limit <= 0:
+        return []
     scored = []
     for g in groups:
         if g.get("recommendable") is False:
             continue
         for d in g["drafts"]:
-            if d["needs_review"] or d.get("legacy_template") or not d.get("employment_evidence"):
+            if (d["needs_review"] or d.get("legacy_template") or not d.get("employment_evidence")
+                    or d.get("email_guessed") or d.get("actionable") is False or d["warmth_rank"] >= 5):
                 continue
-            score = float(g["rank"]) + _WARMTH_BONUS.get(d["warmth_rank"], 0)
-            # A verified address or a LinkedIn note beats a guessed address.
-            prefer = 0 if (d["channel"] == "email" and not d["email_guessed"]) else 1 if d["channel"] == "linkedin" else 2
-            scored.append((-score, prefer, d["contact_name"] or "", g, d))
-    scored.sort(key=lambda row: row[:3])
-    picks: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    per_company: dict[str, int] = {}
-    recruiter_at: set[str] = set()
-    for _neg, _prefer, _name, g, d in scored:
-        company = (g.get("company") or g["job_id"]).lower()
-        is_recruiter = "recruiter" in (d.get("warmth") or "").lower()
-        # One recruiter and two people per company: three recruiters at the
-        # same company getting the same note reads as spam.
-        if d["contact_id"] in seen or per_company.get(company, 0) >= 2 or (is_recruiter and company in recruiter_at):
+            rank, reason = networking.priority(g["title"], d["contact_title"], d["warmth"], d["warmth_rank"])
+            order = (g.get("status") != "applied", g.get("age_order", 2), rank,
+                     -float(g["rank"]), d["channel"] != "email", d["contact_name"] or "", d["id"])
+            scored.append((order, g, d, reason))
+    picks = []
+    seen, jobs, companies = set(), set(), set()
+    for _, g, d, reason in sorted(scored, key=lambda row: row[0]):
+        company = (g.get("company") or g["job_id"]).strip().casefold()
+        keys = {d["contact_id"]}
+        if profile := networking.linkedin_key(d.get("linkedin_url")):
+            keys.add(profile)
+        if d["channel"] == "email" and d.get("to"):
+            keys.add(d["to"].lower())
+        if keys & seen or g["job_id"] in jobs or company in companies:
             continue
-        seen.add(d["contact_id"])
-        per_company[company] = per_company.get(company, 0) + 1
-        if is_recruiter:
-            recruiter_at.add(company)
+        jobs.add(g["job_id"])
+        seen.update(keys)
+        companies.add(company)
         picks.append({
             "draft_id": d["id"], "job_id": g["job_id"], "company": g["company"], "title": g["title"],
             "contact_name": d["contact_name"], "contact_title": d["contact_title"], "channel": d["channel"],
-            "warmth": d["warmth"],
+            "warmth": d["warmth"], "reason": reason,
             "employment_evidence": d["employment_evidence"],
         })
         if len(picks) >= limit:
@@ -103,13 +104,7 @@ def outreach_queue(
             .where(Outreach.status == OutreachStatus.DRAFT)
             .where(Job.status.in_(_ACTIVE))
         ).all()
-        contacted = set(
-            session.scalars(
-                select(Outreach.contact_id).where(
-                    Outreach.status.in_([OutreachStatus.SENT, OutreachStatus.REPLIED, OutreachStatus.NO_RESPONSE])
-                )
-            )
-        )
+        contacted_jobs, contacted = networking.contacted_before(session)
         from openrole.agents.employment_verify import EXCLUDED_EMPLOYMENT
 
         groups: dict[str, dict[str, Any]] = {}
@@ -132,7 +127,7 @@ def outreach_queue(
             sendable = email_ok if is_email else bool(contact.linkedin_url)
             if (outreach.validation_notes or {}).get("kind") in {"nudge", "followup", "reply"}:
                 continue  # shown in the Follow-ups section
-            if contact.id in contacted:
+            if networking.identities(contact) & contacted:
                 hidden["already_contacted"] += 1
                 continue
             if (contact.metadata_json or {}).get("employment_status") in EXCLUDED_EMPLOYMENT:
@@ -164,26 +159,28 @@ def outreach_queue(
                     title=job.title, description=job.description, locations=job.locations, raw=raw,
                     source_platform=job.source_platform,
                 ).status == "shortlist"
+                review = application_review(job) if job.status in _PURSUED else {}
                 groups[job.id] = {
                     "job_id": job.id,
                     "title": job.title,
                     "company": job.company.name if job.company else None,
                     "rank": round(_job_rank(job), 1),
                     "status": job.status.value,
-                    "recommendable": live and eligible,
+                    "recommendable": (live and eligible and not review.get("paused")
+                                      and job.id not in contacted_jobs and not (raw.get("tracker") or {}).get("outreach_sent")),
+                    "age_order": {"recent": 0, "follow_up": 1}.get(review.get("state"), 2),
                     "drafts": [],
                 }
             group = groups[job.id]
             warm_rank, warm_label = warmth(meta, contact.title)
-            evidence = next((str(value).strip() for value in (
-                meta.get("search_evidence"), meta.get("employment_reason"),
-            ) if value and str(value).strip()), "")
             group["drafts"].append(
                 {
                     "id": outreach.id,
                     "warmth_rank": warm_rank,
                     "warmth": warm_label,
-                    "employment_evidence": evidence[:240] if meta.get("employment_status") == "current" else None,
+                    "employment_evidence": networking.evidence(contact),
+                    "actionable": networking.email_usable(contact, job.company) if is_email
+                    else bool(networking.linkedin_key(contact.linkedin_url)),
                     "channel": "email" if is_email else "linkedin",
                     "contact_id": contact.id,
                     "contact_name": contact.full_name,
@@ -207,7 +204,7 @@ def outreach_queue(
                 }
             )
         sent = draft_budget.sent_today(session)
-    ordered = sorted(groups.values(), key=lambda g: (-g["rank"], g["job_id"]))[:limit_jobs]
+    ordered = sorted(groups.values(), key=lambda g: (not g["recommendable"], g["status"] != "applied", g["age_order"], -g["rank"], g["job_id"]))[:limit_jobs]
     for g in ordered:
         g["drafts"].sort(
             key=lambda d: (d["warmth_rank"], d["needs_review"], d["channel"] != "email", d["contact_name"] or "")

@@ -16,7 +16,7 @@ from openrole.api.serialize import (
     outreach_to_dict,
     pipeline_state_for_job,
 )
-from openrole.db.models import Contact, JobStatus
+from openrole.db.models import Contact, JobStatus, Outreach, OutreachStatus
 from openrole.db.repository import (
     archive_stale_discovered_jobs,
     batch_pipeline_counts_for_jobs,
@@ -74,7 +74,7 @@ def list_jobs(limit: int = 500):
                     payload[key] = int(c[key])
             if sent_email_count:
                 payload["sent_email_count"] = sent_email_count
-            if tracker.get("outreach_sent") or sent_email_count:
+            if tracker.get("outreach_sent") or c.get("outreach_sent"):
                 payload["outreach_sent"] = True
             out.append(payload)
     # Encoded here: FastAPI's generic encoder walked every value of every card
@@ -102,12 +102,27 @@ def get_job(job_id: str):
         )
         job_title_by_id = {j.id: j.title for j in company_jobs}
         contact_by_id = {c.id: c for c in contacts}
+        from sqlalchemy import select
+
+        job_payload = job_to_dict(job)
+        tracker = (job.raw_payload or {}).get("tracker") or {}
+        job_payload["outreach_sent"] = bool(tracker.get("outreach_sent")) or bool(session.scalar(
+            select(Outreach.id).where(
+                Outreach.job_id == job_id,
+                Outreach.status.in_((OutreachStatus.SENT, OutreachStatus.REPLIED, OutreachStatus.NO_RESPONSE)),
+            ).limit(1)
+        ))
+        review = job_payload.get("application_review") or {}
+        if job.status.value == "applied" and not job_payload["outreach_sent"] and not review.get("paused"):
+            from openrole.agents.networking import contacted_before, recommend
+
+            job_payload["recommended_contact"] = recommend(job, contacts, contacted_before(session)[1])
         draft_payload = []
         for d in drafts:
             c = session.get(Contact, d.contact_id) if d.contact_id else None
             draft_payload.append(outreach_to_dict(d, c or contact_by_id.get(d.contact_id or "")))
         return {
-            "job": job_to_dict(job),
+            "job": job_payload,
             "contacts": [
                 contact_to_dict(
                     c,
@@ -272,7 +287,7 @@ def patch_kanban(job_id: str, body: KanbanBody):
         d["kanban_column"] = tracker.get("kanban_column") or resolve_kanban_column(
             job, sent_email_count=sent_email_count
         )
-        d["outreach_sent"] = bool(tracker.get("outreach_sent")) or sent_email_count > 0
+        d["outreach_sent"] = bool(tracker.get("outreach_sent") or (counts.get(job.id) or {}).get("outreach_sent"))
         d["sent_email_count"] = sent_email_count
         payload = {"job": d}
     if body.column == "applied":

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import { ArrowRight, ChevronDown, ExternalLink, FileText, Sparkles, TriangleAlert } from "lucide-react";
 import { usePipelineRun } from "@/components/signal/PipelineRunProvider";
 import { Select } from "@/components/signal/FilterControls";
@@ -49,8 +49,14 @@ export function ResumeComparePanel({ job, onRefresh, onLog }: Props) {
   const rewriteRunning = isRunning(job.id) && runForJob(job.id)?.step === "rewrite";
   const [busy, setBusy] = useState(false);
   const [selectedLabel, setSelectedLabel] = useState<string | null>(null);
+  const [showKeywords, setShowKeywords] = useState(false);
+  const keywordsId = useId();
 
   const pack: ApplyResumePack | null = job.apply_resume ?? null;
+  const keywords = pack?.updated?.keywords_applied ?? [];
+  // The deep rewrite records only the keywords it worked in. Its delta copies that list into
+  // "already covered" and leaves the other lists empty, so the three-box breakdown would be wrong.
+  const showDelta = pack?.method !== "path_a_deep_rewrite";
   const analyses = useMemo(() => sortedResumeAnalyses(job), [job]);
   const defaultLabel = useMemo(() => pickDefaultResumeLabel(job), [job]);
   const names = useMemo(() => shortResumeNames(analyses.map((a) => a.label)), [analyses]);
@@ -232,9 +238,43 @@ export function ResumeComparePanel({ job, onRefresh, onLog }: Props) {
                 {delta > 0 ? `+${delta}` : delta}
               </span>
             ) : null}
+            {keywords.length ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                className="ml-auto"
+                aria-expanded={showKeywords}
+                aria-controls={keywordsId}
+                icon={<ChevronDown aria-hidden className={cn("h-3.5 w-3.5 transition", showKeywords && "rotate-180")} />}
+                onClick={() => setShowKeywords((v) => !v)}
+              >
+                {keywords.length === 1 ? "1 keyword worked in" : `${keywords.length} keywords worked in`}
+              </Button>
+            ) : null}
           </div>
 
-          <div className="grid gap-4 xl:grid-cols-2">
+          {keywords.length ? (
+            <div
+              id={keywordsId}
+              hidden={!showKeywords}
+              className="rounded-xl border border-slate-200/70 p-3 dark:border-white/10"
+            >
+              <p className="mb-1.5 text-[11px] text-muted">
+                Terms from the job posting that the tailored resume ties to your own experience.
+              </p>
+              <div className="flex flex-wrap gap-1">
+                {keywords.map((kw, i) => (
+                  <Badge key={`${kw}-${i}`} tone="info" wrap>
+                    {kw}
+                  </Badge>
+                ))}
+              </div>
+            </div>
+          ) : null}
+
+          {/* On wide screens both columns share one row grid (subgrid), so the two
+              previews start at the same height whatever sits above them. */}
+          <div className="grid gap-4 xl:grid-cols-2 xl:grid-rows-[auto_auto_1fr] xl:gap-y-2">
             <CompareColumn
               title="Original resume"
               subtitle={liveLabel ?? "Base resume"}
@@ -251,11 +291,10 @@ export function ResumeComparePanel({ job, onRefresh, onLog }: Props) {
               preview={pack.updated?.text_preview}
               htmlHref={pack.updated?.html_path ? `/api/career-ops/documents/${job.id}/html?v=${docVersion}` : null}
               pdfHref={pack.updated?.pdf_path ? `/api/career-ops/documents/${job.id}/pdf?v=${docVersion}` : null}
-              keywords={pack.updated?.keywords_applied}
             />
           </div>
 
-          <DeltaPanel pack={pack} />
+          {showDelta ? <DeltaPanel pack={pack} /> : null}
 
           {pack.evidence_sources?.length || pack.warnings?.length || pack.evaluation_rounds?.length ? (
             <EvidenceSourcesPanel
@@ -287,7 +326,6 @@ function CompareColumn({
   htmlHref,
   pdfHref,
   preferHtml,
-  keywords,
 }: {
   title: string;
   subtitle: string;
@@ -296,7 +334,6 @@ function CompareColumn({
   htmlHref?: string | null;
   pdfHref?: string | null;
   preferHtml?: boolean;
-  keywords?: string[];
 }) {
   const viewerSrc = preferHtml ? htmlHref || pdfHref || null : pdfHref || htmlHref || null;
   const isPdf = Boolean(
@@ -307,9 +344,11 @@ function CompareColumn({
     viewerSrc && !isPdf && (htmlHref === viewerSrc || viewerSrc.includes("/html")),
   );
 
+  // Always three children (header, links, preview): on wide screens they sit in the
+  // shared subgrid rows, so a missing row would shift this column's preview.
   return (
-    <div className="glass-nested flex min-h-[34rem] min-w-0 flex-col rounded-2xl p-3">
-      <div className="mb-2 flex items-start justify-between gap-2">
+    <div className="glass-nested flex min-h-[34rem] min-w-0 flex-col gap-2 rounded-2xl p-3 xl:row-span-3 xl:grid xl:grid-cols-1 xl:grid-rows-subgrid">
+      <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <p className="text-sm font-semibold text-heading">{title}</p>
           <p className="truncate text-xs text-muted" title={subtitle}>
@@ -319,33 +358,18 @@ function CompareColumn({
         <ScoreBadge label="Score" score={score} />
       </div>
 
-      {pdfHref || htmlHref ? (
-        <div className="mb-2 flex flex-wrap gap-1.5">
-          {pdfHref ? (
-            <a href={pdfHref} target="_blank" rel="noreferrer" className={LINK_BUTTON}>
-              Open PDF <ExternalLink aria-hidden className="h-3 w-3 opacity-60" />
-            </a>
-          ) : null}
-          {htmlHref ? (
-            <a href={htmlHref} target="_blank" rel="noreferrer" className={LINK_BUTTON}>
-              Open web version <ExternalLink aria-hidden className="h-3 w-3 opacity-60" />
-            </a>
-          ) : null}
-        </div>
-      ) : null}
-
-      {keywords?.length ? (
-        <div className="mb-2">
-          <p className="mb-1 text-[11px] text-muted">Keywords worked in</p>
-          <div className="flex flex-wrap gap-1">
-            {keywords.slice(0, 10).map((kw) => (
-              <Badge key={kw} tone="info">
-                {kw}
-              </Badge>
-            ))}
-          </div>
-        </div>
-      ) : null}
+      <div className="flex flex-wrap gap-1.5">
+        {pdfHref ? (
+          <a href={pdfHref} target="_blank" rel="noreferrer" className={LINK_BUTTON}>
+            Open PDF <ExternalLink aria-hidden className="h-3 w-3 opacity-60" />
+          </a>
+        ) : null}
+        {htmlHref ? (
+          <a href={htmlHref} target="_blank" rel="noreferrer" className={LINK_BUTTON}>
+            Open web version <ExternalLink aria-hidden className="h-3 w-3 opacity-60" />
+          </a>
+        ) : null}
+      </div>
 
       {viewerSrc ? (
         <div className="relative min-h-[28rem] flex-1 overflow-hidden rounded-xl bg-white ring-1 ring-slate-200 dark:ring-white/10">
@@ -373,7 +397,7 @@ function CompareColumn({
           )}
         </div>
       ) : (
-        <div className="mt-auto max-h-72 flex-1 overflow-auto whitespace-pre-wrap rounded-xl bg-slate-500/[0.05] p-3 text-xs leading-relaxed text-body dark:bg-white/[0.03]">
+        <div className="max-h-[28rem] min-h-0 flex-1 overflow-auto whitespace-pre-wrap rounded-xl bg-slate-500/[0.05] p-3 text-xs leading-relaxed text-body dark:bg-white/[0.03]">
           {cleanPreview(preview) || <span className="text-muted">No preview yet.</span>}
         </div>
       )}
@@ -468,7 +492,7 @@ function EvidenceSourcesPanel({
           <ul className="flex flex-wrap gap-1.5">
             {rounds.map((r, i) => (
               <li key={r.round ?? i}>
-                <Badge className="tabular-nums">
+                <Badge className="tabular-nums" wrap>
                   Round {r.round ?? i + 1}: coach {r.coach_score ?? "–"}
                   {r.critic_score != null ? `, critic ${r.critic_score}` : ""}
                   {r.yoe_penalty_detected ? ", experience bias corrected" : ""}
@@ -527,7 +551,11 @@ function DeltaPanel({ pack }: { pack: ApplyResumePack }) {
         <ul className="space-y-2.5">
           {reform.slice(0, 8).map((item, idx) => (
             <li key={`${item.find}-${idx}`} className="text-xs">
-              {item.keyword ? <Badge tone="info">{item.keyword}</Badge> : null}
+              {item.keyword ? (
+                <Badge tone="info" wrap>
+                  {item.keyword}
+                </Badge>
+              ) : null}
               <p className="mt-1 text-muted" title={item.find}>
                 <span className="font-medium">Before: </span>
                 {truncate(item.find, 80)}
@@ -553,7 +581,7 @@ function DeltaPanel({ pack }: { pack: ApplyResumePack }) {
       <DeltaBlock title="Already covered" count={covered.length} empty="None listed.">
         <div className="flex flex-wrap gap-1">
           {covered.slice(0, 16).map((item) => (
-            <Badge key={item} tone="success">
+            <Badge key={item} tone="success" wrap>
               {item}
             </Badge>
           ))}

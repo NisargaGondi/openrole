@@ -65,16 +65,27 @@ def _rank_key(contact: Any) -> tuple:
 
 
 def pending_people(session: Any, job_id: str) -> set[str]:
-    """People with an unsent first-message draft for this role."""
+    """People with an unsent first message who have not been contacted yet.
+
+    A sent email frees the slot even when the LinkedIn note is still a draft.
+    """
     from openrole.db.models import Outreach, OutreachStatus
 
     rows = session.execute(
-        select(Outreach.contact_id, Outreach.validation_notes).where(
+        select(Outreach.contact_id, Outreach.status, Outreach.validation_notes).where(
             Outreach.job_id == job_id,
-            Outreach.status.in_([OutreachStatus.DRAFT, OutreachStatus.REVIEWED]),
         )
     ).all()
-    return {cid for cid, notes in rows if (notes or {}).get("kind") not in FOLLOWUP_KINDS}
+    contacted: set[str] = set()
+    pending: set[str] = set()
+    for cid, status, notes in rows:
+        if not cid or (notes or {}).get("kind") in FOLLOWUP_KINDS:
+            continue
+        if status in (OutreachStatus.SENT, OutreachStatus.REPLIED):
+            contacted.add(cid)
+        elif status in (OutreachStatus.DRAFT, OutreachStatus.REVIEWED):
+            pending.add(cid)
+    return pending - contacted
 
 
 def choose_people(

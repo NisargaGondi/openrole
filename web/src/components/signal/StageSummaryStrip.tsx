@@ -6,7 +6,7 @@ import { StageRunButton, type RunnableStage } from "@/components/signal/StageRun
 import { ResumeAnalyzeButton } from "@/components/signal/ResumeAnalyzeButton";
 import { Badge } from "@/components/signal/ui";
 import type { Job, JobDetail } from "@/lib/types";
-import { jobsHref, type JobArtifactKey } from "@/lib/jobArtifacts";
+import { displaySteps, jobsHref, type JobArtifactKey } from "@/lib/jobArtifacts";
 import { cn } from "@/lib/utils";
 
 const STEP_TO_ARTIFACT: Record<string, JobArtifactKey> = {
@@ -56,8 +56,10 @@ function summaryForStep(step: string, detail: JobDetail): string {
     case "research":
       return detail.contacts.length ? `${researched} of ${detail.contacts.length} researched` : "Find people first";
     case "outreach":
+      if (job.application_review?.paused) return job.application_review.label;
+      if (job.outreach_sent) return "Outreach recorded";
       return detail.draft_count
-        ? `${detail.draft_count} ${detail.draft_count === 1 ? "draft" : "drafts"}`
+        ? `${detail.draft_count} ${detail.draft_count === 1 ? "draft" : "drafts"} ready to review`
         : "No drafts yet";
     case "apply": {
       // Same rule as the pipeline: done only once the tailored resume exists.
@@ -68,6 +70,7 @@ function summaryForStep(step: string, detail: JobDetail): string {
       return hasResume ? "Resume scored · not tailored yet" : "Not analyzed yet";
     }
     case "apply_assist": {
+      if (job.readiness?.stage === "applied") return "Applied";
       const draft = Boolean(job.application_draft);
       const prep = Boolean(job.interview_prep?.generated_at || job.interview_prep?.markdown);
       const fu = Boolean(job.followups?.items?.length);
@@ -88,11 +91,11 @@ function summaryForStep(step: string, detail: JobDetail): string {
 
 const SUMMARY_ROWS: { step: RunnableStage; label: string; doneKey: string }[] = [
   { step: "qualify", label: "Qualify", doneKey: "qualify" },
+  { step: "apply", label: "Resume", doneKey: "apply" },
+  { step: "apply_assist", label: "Apply", doneKey: "apply_assist" },
   { step: "people", label: "People", doneKey: "people" },
   { step: "research", label: "Research", doneKey: "research" },
   { step: "outreach", label: "Outreach", doneKey: "outreach" },
-  { step: "apply", label: "Resume", doneKey: "apply" },
-  { step: "apply_assist", label: "Apply", doneKey: "apply_assist" },
 ];
 
 type Props = {
@@ -108,6 +111,7 @@ export function StageSummaryStrip({ detail, activeStep, onStepClick, onRefresh, 
   const href = jobsHref(detail.job.id, artifact);
   const job = detail.job;
   const score = qualifyScore(job);
+  const steps = displaySteps(job, detail.pipeline);
 
   return (
     <div className="@container flex min-h-0 shrink-0 flex-col border-t border-slate-200/60 px-4 py-3 dark:border-white/[0.07]">
@@ -131,7 +135,7 @@ export function StageSummaryStrip({ detail, activeStep, onStepClick, onRefresh, 
 
       <div className="grid grid-cols-1 gap-2 @md:grid-cols-2 @lg:grid-cols-3">
         {SUMMARY_ROWS.map(({ step, label, doneKey }) => {
-          const done = detail.pipeline?.[doneKey] === "done";
+          const done = steps[doneKey] === "done";
           const active = activeStep === step;
           const summary = summaryForStep(step, detail);
           return (
@@ -173,7 +177,7 @@ export function StageSummaryStrip({ detail, activeStep, onStepClick, onRefresh, 
               {step === "apply" ? (
                 <ResumeAnalyzeButton
                   jobId={job.id}
-                  done={done}
+                  done={detail.pipeline?.[doneKey] === "done"}
                   company={job.company}
                   role={job.title}
                   sourceUrl={job.source_url}
@@ -185,7 +189,7 @@ export function StageSummaryStrip({ detail, activeStep, onStepClick, onRefresh, 
                 <StageRunButton
                   jobId={job.id}
                   step={step}
-                  done={done}
+                  done={detail.pipeline?.[doneKey] === "done"}
                   company={job.company}
                   role={job.title}
                   sourceUrl={job.source_url}

@@ -24,7 +24,7 @@ export type StageRunKey =
   | "apply_assist"
   | "documents";
 
-/** Dropdown order: chronological pipeline flow. */
+/** Report order follows the user workflow. Pipeline execution is independent. */
 export const JOB_ARTIFACTS: {
   key: Exclude<JobArtifactKey, "outreach" | "documents">;
   label: string;
@@ -41,11 +41,6 @@ export const JOB_ARTIFACTS: {
     description: "How the role fits your background and which requirements to check",
   },
   {
-    key: "people",
-    label: "People and outreach",
-    description: "Contacts at this company, research notes, and draft messages",
-  },
-  {
     key: "resume",
     label: "Resume analysis",
     description: "How your resumes match, the gaps, and a tailored resume",
@@ -54,6 +49,11 @@ export const JOB_ARTIFACTS: {
     key: "application",
     label: "Application draft",
     description: "Review the application questions and your draft answers",
+  },
+  {
+    key: "people",
+    label: "People and outreach",
+    description: "Contacts at this company, research notes, and draft messages",
   },
   {
     key: "interview",
@@ -66,6 +66,20 @@ export const JOB_ARTIFACTS: {
     description: "Scheduled follow-ups and messages ready to review",
   },
 ];
+
+export function applicationProgress(job: Job) {
+  if (job.status !== "applied") return null;
+  if (job.application_review?.paused) return "hold";
+  return job.outreach_sent || (job.sent_email_count ?? 0) > 0 ? "complete" : "reach_out";
+}
+
+export function displaySteps(job: Job, pipeline: PipelineState): PipelineState {
+  return {
+    ...pipeline,
+    apply_assist: job.readiness?.stage === "applied" || job.status === "applied" ? "done" : "pending",
+    outreach: job.outreach_sent || (job.sent_email_count ?? 0) > 0 ? "done" : "pending",
+  };
+}
 
 export const DEFAULT_JOB_ARTIFACT: JobArtifactKey = "role";
 
@@ -143,7 +157,7 @@ export function stageChips(job: Job, detail?: JobDetail | null): {
   runStep: StageRunKey;
   artifact: JobArtifactKey;
 }[] {
-  const pipeline = pipelineForJob(job, detail);
+  const pipeline = displaySteps(job, pipelineForJob(job, detail));
   return [
     {
       key: "qualify",
@@ -151,6 +165,20 @@ export function stageChips(job: Job, detail?: JobDetail | null): {
       done: pipeline.qualify === "done" || artifactAvailable("qualify", job, detail),
       runStep: "qualify",
       artifact: "qualify",
+    },
+    {
+      key: "resume",
+      label: "Resume",
+      done: pipeline.apply === "done" || artifactAvailable("resume", job, detail),
+      runStep: "apply",
+      artifact: "resume",
+    },
+    {
+      key: "apply",
+      label: "Apply",
+      done: pipeline.apply_assist === "done",
+      runStep: "apply_assist",
+      artifact: "application",
     },
     {
       key: "people",
@@ -169,23 +197,9 @@ export function stageChips(job: Job, detail?: JobDetail | null): {
     {
       key: "outreach",
       label: "Outreach",
-      done: pipeline.outreach === "done" || (detail?.drafts?.length ?? job.draft_count ?? 0) > 0,
+      done: pipeline.outreach === "done",
       runStep: "outreach",
       artifact: "people",
-    },
-    {
-      key: "resume",
-      label: "Resume",
-      done: pipeline.apply === "done" || artifactAvailable("resume", job, detail),
-      runStep: "apply",
-      artifact: "resume",
-    },
-    {
-      key: "apply",
-      label: "Apply",
-      done: pipeline.apply_assist === "done",
-      runStep: "apply_assist",
-      artifact: "application",
     },
   ];
 }

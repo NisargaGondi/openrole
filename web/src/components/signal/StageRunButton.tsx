@@ -89,6 +89,11 @@ type Props = {
   /** Icon-only (job card chips). */
   compact?: boolean;
   className?: string;
+  /** Research and draft this person only. Ignores the three-person cap. */
+  contactId?: string;
+  contactName?: string;
+  /** Replaces the default stage label. */
+  label?: string;
 };
 
 export function StageRunButton({
@@ -103,13 +108,16 @@ export function StageRunButton({
   onRefresh,
   compact = false,
   className,
+  contactId,
+  contactName,
+  label: labelOverride,
 }: Props) {
   const { isRunning, runForJob, startRun, finishRun } = usePipelineRun();
   const anyRunning = isRunning(jobId);
   const jobRun = runForJob(jobId);
   const thisRunning = Boolean(jobRun && jobRun.step === step);
   const busy = thisRunning;
-  const label = runLabelForStage(step, done);
+  const label = labelOverride ?? runLabelForStage(step, done);
 
   const run = async (e: MouseEvent) => {
     e.preventDefault();
@@ -125,7 +133,7 @@ export function StageRunButton({
       company: company ?? undefined,
       role: role ?? undefined,
     });
-    onLog(startMessage(step));
+    onLog(contactName ? `Researching and drafting for ${contactName}…` : startMessage(step));
     // SSE errors are logged as they arrive; don't log them a second time from the catch below.
     let streamErrorLogged = false;
 
@@ -147,11 +155,20 @@ export function StageRunButton({
                   : `Using ${labels.join(", ")}.`,
             );
           }
-          const opts = {
-            ...pipelineOptsForStep(step),
-            auto_approve: true,
-            ...(labels ? { resume_labels: labels } : {}),
-          };
+          const opts = contactId
+            ? {
+                run_people: false,
+                run_research: true,
+                run_outreach: true,
+                run_resume: false,
+                auto_approve: true,
+                contact_id: contactId,
+              }
+            : {
+                ...pipelineOptsForStep(step),
+                auto_approve: true,
+                ...(labels ? { resume_labels: labels } : {}),
+              };
           const close = streamPipeline(jobId, opts, (ev) => {
             if (ev.type === "log" || ev.type === "start" || ev.type === "cancelling") {
               onLog(ev.message);

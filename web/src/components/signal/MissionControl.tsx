@@ -20,6 +20,7 @@ import { SignalTip } from "@/components/signal/DailySignalBar";
 import { TodayBar } from "@/components/signal/TodayBar";
 import { JobHeaderCard } from "@/components/signal/JobHeaderCard";
 import { RolePipelineBar } from "@/components/signal/RolePipelineBar";
+import { displaySteps, jobsHref } from "@/lib/jobArtifacts";
 import { PipelineRail } from "@/components/signal/PipelineRail";
 import { SignalCenterPanel } from "@/components/signal/SignalCenterPanel";
 import { SplitGroup, SplitHandle, SplitPanel } from "@/components/signal/SplitLayout";
@@ -692,7 +693,7 @@ export function MissionControl() {
             pipeline={detail.pipeline}
             onRefresh={() => selectedId && loadDetail(selectedId)}
             onLog={appendLocalLog}
-            onOpenView={(view) => setStep(view === "application" ? "apply_assist" : view)}
+            onOpenView={(view) => view === "people" ? router.push(jobsHref(detail.job.id, "people")) : setStep(view === "application" ? "apply_assist" : view)}
           />
         ) : null}
       </div>
@@ -703,7 +704,7 @@ export function MissionControl() {
         <div className="space-y-2">
           <div className="max-h-[22rem] overflow-y-auto">
             {detail ? (
-              <PipelineRail pipeline={detail.pipeline} activeStep={activeStep} onStepClick={setStep} />
+              <PipelineRail pipeline={displaySteps(detail.job, detail.pipeline)} activeStep={activeStep} onStepClick={setStep} />
             ) : (
               <RailSkeleton />
             )}
@@ -745,7 +746,7 @@ export function MissionControl() {
           maxSize={26}
         >
           {detail ? (
-            <PipelineRail pipeline={detail.pipeline} activeStep={activeStep} onStepClick={setStep} fillHeight />
+            <PipelineRail pipeline={displaySteps(detail.job, detail.pipeline)} activeStep={activeStep} onStepClick={setStep} fillHeight />
           ) : (
             <RailSkeleton />
           )}

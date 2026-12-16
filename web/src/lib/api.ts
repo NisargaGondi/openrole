@@ -31,6 +31,7 @@ export type TopPick = {
   channel: "email" | "linkedin";
   warmth: string;
   employment_evidence?: string;
+  reason?: string;
 };
 
 export type QueueJob = {

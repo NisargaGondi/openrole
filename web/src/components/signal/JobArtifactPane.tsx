@@ -103,7 +103,9 @@ export function JobArtifactPane({
                   label: report.label,
                   hint: report.description,
                   icon: <Icon className="h-3.5 w-3.5" />,
-                  status: artifactAvailable(report.key, job, detail) ? "Ready" : undefined,
+                  status: report.key === "people" && job.outreach_sent ? "Sent"
+                    : report.key === "application" && job.status === "applied" ? "Applied"
+                    : artifactAvailable(report.key, job, detail) ? "Ready" : undefined,
                   statusTone: "ok",
                 };
               })}
@@ -115,6 +117,9 @@ export function JobArtifactPane({
       <div key={job.id} className="min-h-0 flex-1 overflow-y-auto p-4">
         {normalizeArtifactKey(artifact) === "people" && (
           <PeopleArtifact
+            key={job.id}
+            recommendation={job.recommended_contact}
+            paused={job.application_review?.paused ? job.application_review.reason : undefined}
             jobId={job.id}
             company={job.company}
             role={job.title}
@@ -151,6 +156,8 @@ export function JobArtifactPane({
 }
 
 function PeopleArtifact({
+  recommendation,
+  paused,
   jobId,
   company,
   role,
@@ -161,6 +168,8 @@ function PeopleArtifact({
   onRefresh,
   onLog,
 }: {
+  recommendation?: JobDetail["job"]["recommended_contact"];
+  paused?: string;
   jobId: string;
   company: string | null;
   role: string | null;
@@ -173,16 +182,23 @@ function PeopleArtifact({
 }) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
-  const selected = contacts.find((c) => c.id === selectedId) ?? contacts[0] ?? null;
+  const pick = contacts.find((c) => c.id === recommendation?.contact_id);
+  const ordered = pick ? [pick, ...contacts.filter((c) => c.id !== pick.id)] : contacts;
+  const selected = contacts.find((c) => c.id === selectedId) ?? ordered[0] ?? null;
   const contactDrafts = useMemo(() => {
     if (!selected) return [];
     const ids = new Set([selected.id, ...(selected.sibling_contact_ids ?? [])]);
     return drafts.filter((d) => ids.has(d.contact_id));
   }, [drafts, selected]);
   const researched = contacts.filter((c) => c.has_research).length;
+  // People already messaged for this role (sent, replied or no response).
+  const reachedHere = useMemo(
+    () => new Set(drafts.filter((d) => personDraftAction([d]) === null).map((d) => d.contact_id)),
+    [drafts],
+  );
 
   const stageActions = (
-    <div className="flex flex-wrap gap-2 border-t border-slate-200/60 pt-3 dark:border-slate-700/60">
+    <div className="flex flex-wrap gap-2">
       <StageRunButton
         jobId={jobId}
         step="people"
@@ -216,27 +232,40 @@ function PeopleArtifact({
   if (!contacts.length) {
     return (
       <div className="space-y-4">
+        {stageActions}
         <p className="text-sm text-body">
-          No contacts yet. Use <strong>Find people</strong> below. It runs only that step, not the whole pipeline.
+          No contacts yet. <strong>Find people</strong> searches for them. It does not research or draft.
         </p>
         {drafts.length > 0 ? (
           <div className="space-y-2">
-            <h4 className="text-sm font-semibold text-heading">Outreach drafts</h4>
+            <h4 className="text-sm font-semibold text-heading">Messages</h4>
             {drafts.map((d) => (
               <DraftCard key={d.id} draft={d} onRefresh={onRefresh} onLog={onLog} showContact />
             ))}
           </div>
         ) : null}
-        {stageActions}
       </div>
     );
   }
 
   return (
     <div className="flex min-h-[20rem] flex-col gap-3">
+      {paused ? <p className="text-sm text-body">{paused}</p> : pick && recommendation ? (
+        <button
+          type="button"
+          className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-left text-sm text-sky-900 hover:border-sky-400 dark:border-sky-900 dark:bg-sky-950/40 dark:text-sky-100"
+          onClick={() => setSelectedId(pick.id)}
+        >
+          <strong>Start with {pick.full_name}</strong>
+          {" · "}{recommendation.channel === "email" ? "Email" : "LinkedIn"}
+          <span className="block text-xs text-body">{recommendation.reason}</span>
+        </button>
+      ) : recommendation === null ? (
+        <p className="text-sm text-muted">No verified contact to recommend yet. Check current roles and contact details first.</p>
+      ) : null}
       <div className="flex min-h-0 flex-1 flex-col gap-3 lg:flex-row">
       <div className="w-full shrink-0 space-y-1 lg:w-56">
-        {contacts.map((c) => {
+        {ordered.map((c) => {
           const email = c.careershift_email || c.email_ai_guess || c.email;
           return (
             <button
@@ -272,7 +301,9 @@ function PeopleArtifact({
                   Emailed
                 </Badge>
               ) : null}
-              {c.send_email_enabled ? (
+              {[c.id, ...(c.sibling_contact_ids ?? [])].some((id) => reachedHere.has(id)) ? (
+                <Badge title="Already messaged for this role">Messaged</Badge>
+              ) : c.send_email_enabled ? (
                 <Badge tone="success" title="Included when emails are sent for this role">
                   Will email
                 </Badge>
@@ -293,6 +324,9 @@ function PeopleArtifact({
         <ContactDetail
           key={selected.id}
           contact={selected}
+          jobId={jobId}
+          company={company}
+          role={role}
           companyName={companyName}
           companyDomain={companyDomain}
           drafts={contactDrafts}
@@ -301,23 +335,34 @@ function PeopleArtifact({
         />
       ) : null}
       </div>
+      {stageActions}
       {drafts.length > 0 ? (
         <div className="space-y-2 border-t border-slate-200/60 pt-3 dark:border-slate-700/60">
           <h4 className="text-sm font-semibold text-heading">
-            All outreach drafts <span className="font-normal tabular-nums text-muted">{drafts.length}</span>
+            All messages <span className="font-normal tabular-nums text-muted">{drafts.length}</span>
           </h4>
           {drafts.map((d) => (
             <DraftCard key={d.id} draft={d} onRefresh={onRefresh} onLog={onLog} showContact />
           ))}
         </div>
       ) : null}
-      {stageActions}
     </div>
   );
 }
 
+function personDraftAction(drafts: OutreachDraft[]): "research" | "redraft" | null {
+  const reached = drafts.some((d) =>
+    d.status === "sent" || d.status === "replied" || d.status === "no_response",
+  );
+  if (reached) return null;
+  return drafts.length ? "redraft" : "research";
+}
+
 function ContactDetail({
   contact,
+  jobId,
+  company,
+  role,
   companyName,
   companyDomain,
   drafts,
@@ -325,12 +370,16 @@ function ContactDetail({
   onLog,
 }: {
   contact: Contact;
+  jobId: string;
+  company: string | null;
+  role: string | null;
   companyName: string;
   companyDomain: string | null;
   drafts: OutreachDraft[];
   onRefresh: () => void;
   onLog: (m: string) => void;
 }) {
+  const [csError, setCsError] = useState<string | null>(null);
   const [csLoading, setCsLoading] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -365,13 +414,16 @@ function ContactDetail({
   };
 
   const fetchCs = async () => {
+    setCsError(null);
     setCsLoading(true);
     try {
       await api.fetchCareerShiftEmail(contact.id, companyName);
       onLog(`CareerShift email fetched for ${contact.full_name}`);
       onRefresh();
     } catch (e) {
-      onLog(String(e));
+      const message = e instanceof Error ? e.message : String(e);
+      setCsError(message);
+      onLog(message);
     } finally {
       setCsLoading(false);
     }
@@ -386,6 +438,7 @@ function ContactDetail({
           ? `Saved CareerShift email for ${contact.full_name}`
           : `Cleared CareerShift email for ${contact.full_name}`,
       );
+      setCsError(null);
       setEditingCs(false);
       onRefresh();
     } catch (e) {
@@ -460,7 +513,7 @@ function ContactDetail({
                 <Link2 className="h-3.5 w-3.5" aria-hidden /> LinkedIn
               </a>
             ) : null}
-            {confirmDelete ? (
+    {confirmDelete ? (
               <span className="inline-flex items-center gap-1.5 rounded-lg bg-rose-500/[0.07] py-0.5 pl-2.5 pr-0.5 text-xs text-body ring-1 ring-inset ring-rose-500/20">
                 Delete contact?
                 <Button size="sm" variant="ghost" onClick={() => setConfirmDelete(false)}>
@@ -494,6 +547,21 @@ function ContactDetail({
           </div>
         </div>
       </div>
+
+      {personDraftAction(drafts) ? (
+        <StageRunButton
+          jobId={jobId}
+          step="research"
+          done={personDraftAction(drafts) === "redraft"}
+          company={company}
+          role={role}
+          contactId={contact.id}
+          contactName={contact.full_name}
+          label={personDraftAction(drafts) === "redraft" ? "Redraft" : "Research and draft"}
+          onLog={onLog}
+          onRefresh={onRefresh}
+        />
+      ) : null}
 
       {/* AI email — address visible next to copy */}
       <div className="glass-nested rounded-xl p-3">
@@ -530,13 +598,14 @@ function ContactDetail({
             {contact.careershift_email_manual ? (
               <Badge tone="warn" title="Entered by hand">Added by you</Badge>
             ) : contact.careershift_email_fetched ? (
-              <Badge tone="success">Verified</Badge>
+              <Badge tone="success">Found on CareerShift</Badge>
             ) : null}
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             <Button
               size="sm"
               variant="ghost"
+              disabled={csLoading}
               icon={<Pencil className="h-3.5 w-3.5" aria-hidden />}
               onClick={() => {
                 setCsDraft(csEmail || "");
@@ -548,6 +617,7 @@ function ContactDetail({
             <Button
               size="sm"
               variant="ghost"
+              disabled={editingCs}
               loading={csLoading}
               icon={<RefreshCw className="h-3.5 w-3.5" aria-hidden />}
               onClick={fetchCs}
@@ -556,6 +626,11 @@ function ContactDetail({
             </Button>
           </div>
         </div>
+        {csError && (
+          <p role="alert" className="mb-2 text-xs leading-relaxed text-amber-800 dark:text-amber-300">
+            {csError} Use Edit to enter a verified address manually.
+          </p>
+        )}
         {editingCs ? (
           <div className="flex flex-wrap items-center gap-2">
             <input
@@ -628,9 +703,9 @@ function ContactDetail({
       ) : null}
 
       <div>
-        <h4 className="mb-2 text-sm font-semibold text-heading">Outreach drafts</h4>
+        <h4 className="mb-2 text-sm font-semibold text-heading">Messages</h4>
         {!drafts.length ? (
-          <p className="text-sm text-muted">No drafts yet. Use Outreach below to write them.</p>
+          <p className="text-sm text-muted">No drafts yet. Research and draft writes the email and the LinkedIn note.</p>
         ) : (
           <div className="space-y-3">
             {emailDrafts.map((d) => (
@@ -680,6 +755,9 @@ function DraftCard({
   };
 
   const hasSubject = Boolean(draft.subject?.trim());
+  const recorded = ["sent", "replied", "no_response"].includes(draft.status);
+  const [recording, setRecording] = useState(false);
+  const [recordError, setRecordError] = useState<string | null>(null);
 
   return (
     <div className="glass-nested rounded-xl p-3">
@@ -695,12 +773,12 @@ function DraftCard({
         {showContact && draft.contact_name ? (
           <span className="text-xs text-muted">to {draft.contact_name}</span>
         ) : null}
-        {draft.ai_generated !== false && (
+        {!recorded && draft.ai_generated !== false && (
           <Badge tone="violet" icon={<Sparkles className="h-3 w-3" aria-hidden />}>
             AI draft
           </Badge>
         )}
-        {draft.needs_review ? (
+        {!recorded && draft.needs_review ? (
           <Badge
             tone="warn"
             title={[
@@ -744,7 +822,27 @@ function DraftCard({
             </Button>
           )}
         </div>
-        {confirmDelete ? (
+        {recorded ? <Badge tone="success">{draft.status === "replied" ? "Replied" : draft.status === "no_response" ? "No response" : "Sent"}</Badge> : (
+          <Button size="sm" variant="secondary" loading={recording}
+            title="Record a message you already sent. This does not send anything."
+            onClick={async () => {
+              setRecording(true);
+              setRecordError(null);
+              try {
+                await api.updateOutreachStatus(draft.id, "sent");
+                onLog("Outreach recorded");
+                onRefresh();
+              } catch (e) {
+                setRecordError(e instanceof Error ? e.message : "Could not record outreach.");
+              } finally {
+                setRecording(false);
+              }
+            }}>
+            Mark as sent
+          </Button>
+        )}
+        {recordError && <span role="alert" className="text-xs text-rose-600 dark:text-rose-300">{recordError}</span>}
+        {recorded ? null : confirmDelete ? (
           <span className="inline-flex items-center gap-1.5 rounded-lg bg-rose-500/[0.07] py-0.5 pl-2.5 pr-0.5 text-xs text-body ring-1 ring-inset ring-rose-500/20">
             Delete draft?
             <Button size="sm" variant="ghost" onClick={() => setConfirmDelete(false)}>

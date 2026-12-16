@@ -256,14 +256,47 @@ def prepare_outreach_node(state: OpenRoleState) -> dict:
         handled_statuses = [OutreachStatus.SENT, OutreachStatus.REPLIED]
         if opts.preserve_saved_work:
             handled_statuses.append(OutreachStatus.NO_RESPONSE)
+        lookup_ids = [c.id for c in candidates]
+        if opts.focus_contact_ids:
+            lookup_ids = list({*lookup_ids, *opts.focus_contact_ids})
         contacted = set(
             session.scalars(
                 select(Outreach.contact_id).where(
-                    Outreach.contact_id.in_([c.id for c in candidates] or [""]),
+                    Outreach.contact_id.in_(lookup_ids or [""]),
                     Outreach.status.in_(handled_statuses),
                 )
             )
         )
+        if opts.focus_contact_ids:
+            from openrole.db.models import Contact
+
+            rows = list(session.scalars(
+                select(Contact).where(
+                    Contact.id.in_(opts.focus_contact_ids),
+                    Contact.company_id == job.company_id,
+                )
+            ))
+            names = {c.id: c.full_name for c in rows}
+            open_ids = [cid for cid in opts.focus_contact_ids if cid in names and cid not in contacted]
+            if not open_ids:
+                who = next((names[cid] for cid in opts.focus_contact_ids if cid in names), None)
+                return {
+                    "contact_ids": [],
+                    "warnings": [
+                        f"{who} already has a sent message for this role." if who
+                        else "That person is not a contact at this company."
+                    ],
+                    "pipeline_stage": "outreach_prep_empty",
+                }
+            return {
+                "contact_ids": open_ids,
+                "pipeline_stage": "outreach_prepared",
+                "stages_completed": ["prepare_outreach"],
+                "progress_log": [stamp(
+                    "Research and draft for " + ", ".join(names[cid] for cid in open_ids)
+                )],
+            }
+
         skipped_contacted = sum(1 for c in candidates if c.id in contacted)
         fresh = dedupe_contacts_for_research([c for c in candidates if c.id not in contacted])
         # The warmest few reachable people (recruiters, CMU alumni, hiring managers) per role;

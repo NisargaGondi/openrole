@@ -104,17 +104,23 @@ const BADGE_TONES = {
   violet: "bg-violet-500/10 text-violet-700 dark:text-violet-300",
 } as const;
 
-/** Small status tag. Sentence case; keep the text to one or two words. */
+/**
+ * Small status tag. Sentence case; keep the text to one or two words.
+ * Use `wrap` for longer phrases (keywords, skills): the text wraps inside the chip
+ * instead of running past the edge of its card.
+ */
 export function Badge({
   tone = "neutral",
   icon,
   title,
+  wrap = false,
   className,
   children,
 }: {
   tone?: keyof typeof BADGE_TONES;
   icon?: ReactNode;
   title?: string;
+  wrap?: boolean;
   className?: string;
   children: ReactNode;
 }) {
@@ -124,11 +130,12 @@ export function Badge({
       className={cn(
         "inline-flex h-5 shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 text-[10px] font-semibold",
         BADGE_TONES[tone],
+        wrap && "h-auto min-h-5 max-w-full whitespace-normal break-words rounded-[10px] py-0.5 leading-snug",
         className,
       )}
     >
       {icon}
-      {children}
+      {wrap ? <span className="min-w-0">{children}</span> : children}
     </span>
   );
 }

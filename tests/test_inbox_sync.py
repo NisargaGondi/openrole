@@ -50,6 +50,9 @@ class FakeMailbox(MboxMailbox):
     ("Security code for your application to Figma", "Your code is 123456", "ignore"),
     ("Your job application is incomplete!", "Finish your application to Rivian.", "incomplete"),
     ("Meeting Summary for Nisarga Gondi and Sisi Li", "Next steps: complete the take-home assessment.", "ignore"),
+    ("Update on your application", "The position has been filled. Thank you for your interest.", "closure"),
+    ("Update on your application", "We have filled the role and are no longer hiring for this position.", "closure"),
+    ("Update on your application", "We have decided not to move forward with your application.", "rejection"),
 ])
 def test_classify_real_email_phrasing(subject, text, expected):
     assert classify(_msg("x", "no-reply@ashbyhq.com", subject, text)) == expected
@@ -94,6 +97,33 @@ def test_classify_real_email_phrasing(subject, text, expected):
 ])
 def test_extract_role(subject, text, role):
     assert extract_role(_msg("x", "no-reply@ashbyhq.com", subject, text), own_names={"Nisarga"}) == role
+
+
+def test_negative_mail_does_not_attach_to_a_similar_role():
+    from openrole.agents.inbox_sync import _job_for
+
+    class Status:
+        def __init__(self, value):
+            self.value = value
+
+    class Row:
+        def __init__(self, title, status="applied", url=""):
+            self.title = title
+            self.status = Status(status)
+            self.source_url = url
+            self.apply_url = ""
+            self.raw_payload = {}
+
+    engineer = Row("Software Engineer")
+    researcher = Row("Security Researcher")
+    assert _job_for([engineer, researcher], "rejection", "Software Engineer") == (engineer, 1.0)
+    chosen, score = _job_for([engineer, researcher], "rejection", "Engineer")
+    assert chosen is engineer and score < 0.75
+    assert _job_for([engineer, Row("Software Engineer")], "rejection", "Software Engineer") == (None, 0.0)
+    chosen, score = _job_for([engineer], "rejection", None)
+    assert chosen is engineer and score < 0.75
+    chosen, score = _job_for([Row("Software Engineer", url="https://jobs.example/2024998")], "rejection", None, {"2024998"})
+    assert score == 1.0
 
 
 # ---------------------------------------------------------------- end to end on a seeded DB

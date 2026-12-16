@@ -211,7 +211,8 @@ def assess_shortlist(
         if _UNVERIFIED_EXPERIENCE.search(line) and not any(quote == line[:300] for _, quote in numeric_requirements):
             result.add("experience", "Specialized experience or publication record needs review", line, "needs_evidence")
         if graduation and re.search(r"\bgraduat\w*\b", line, re.I):
-            periods = [(p.lower(), int(y)) for p, y in _GRAD_PERIOD.findall(line)]
+            dates = list(_GRAD_PERIOD.finditer(line))
+            periods = [(m[1].lower(), int(m[2])) for m in dates]
             if len(periods) > 1 and " or " in line.casefold() and "summer" in [p for p, _ in periods]:
                 # Some new-grad boards name their intake cohorts rather than exact diploma dates.
                 # With no exact deadline, review the timing instead of rejecting a spring diploma.
@@ -224,6 +225,12 @@ def assess_shortlist(
                     y == graduation.year and first <= graduation.month <= last
                     for (_, y), (first, last) in zip(periods, bounds)
                 )
+                # A dash or "to" joins a continuous window, unlike separate intake months.
+                for idx, (left, right) in enumerate(zip(dates, dates[1:])):
+                    if re.fullmatch(r"[-–—]|to", line[left.end():right.start()].strip(), re.I):
+                        lower = (periods[idx][1], bounds[idx][0])
+                        upper = (periods[idx + 1][1], bounds[idx + 1][1])
+                        allowed |= lower <= (graduation.year, graduation.month) <= upper
                 if len(periods) > 1 and re.search(r"\b(?:between|through|by)\b", line, re.I):
                     lower = (periods[0][1], bounds[0][0])
                     upper = (periods[-1][1], bounds[-1][1])

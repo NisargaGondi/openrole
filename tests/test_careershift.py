@@ -531,3 +531,125 @@ def test_detail_card_order_prefers_company_for_same_name():
         max_detail=1,
     )
     assert order == [1]
+
+
+def test_refresh_reads_the_address_without_clicking_reveal_again(monkeypatch):
+    from openrole.scrapers import careershift_client as cs
+
+    calls = []
+
+    def search(queries):
+        query = queries[0]
+        calls.append((query.get("force_detail"), query.get("skip_detail"), query["diagnostic"]["search"]))
+        row = {"name": "Ada Lovelace", "company": "DoorDash", "title": "Recruiter"}
+        if query["diagnostic"]["search"] == "refresh":
+            row["email"] = "ada@doordash.com"
+        else:
+            query["diagnostic"]["revealed"] = True
+        return [cs.to_ranking_person(row)]
+
+    monkeypatch.setattr(cs, "is_ready", lambda: True)
+    monkeypatch.setattr(cs, "search_contacts_batch_email_fetch", search)
+    result = cs.fetch_contact_email(full_name="Ada Lovelace", company_name="DoorDash")
+    assert result["email"] == "ada@doordash.com"
+    assert calls[1] == (False, True, "refresh")
+
+
+def test_refresh_does_not_take_a_different_profile(monkeypatch):
+    from openrole.scrapers import careershift_client as cs
+
+    def search(queries):
+        query = queries[0]
+        if query["diagnostic"]["search"] == "refresh":
+            return [cs.to_ranking_person({
+                "id": "222", "name": "Ada Lovelace", "company": "DoorDash", "email": "other@doordash.com",
+            })]
+        query["diagnostic"]["revealed"] = True
+        return [cs.to_ranking_person({"id": "111", "name": "Ada Lovelace", "company": "DoorDash"})]
+
+    monkeypatch.setattr(cs, "is_ready", lambda: True)
+    monkeypatch.setattr(cs, "search_contacts_batch_email_fetch", search)
+    result = cs.fetch_contact_email(full_name="Ada Lovelace", company_name="DoorDash")
+    assert result["ok"] is False
+    assert "usable work email" in result["error"]
+
+
+def test_accented_name_preserves_target_across_broader_rounds(monkeypatch):
+    from openrole.scrapers import careershift_client as cs
+
+    calls = []
+
+    def search(queries):
+        q = queries[0]
+        calls.append(q)
+        if q["contact_name"] == "chen":
+            return [{"name": "Zoe Chen", "company": "Acme, Inc.", "email": "zoe@acme.com"}]
+        return [{"name": "Zoe Lee", "company": "Acme", "email": "lee@acme.com"}]
+
+    monkeypatch.setattr(cs, "is_ready", lambda: True)
+    monkeypatch.setattr(cs, "search_contacts_batch_email_fetch", search)
+    result = cs.fetch_contact_email(full_name="Zoë Chen", company_name="Acme")
+    assert result["email"] == "zoe@acme.com"
+    assert calls[0]["contact_name"] == "Zoe Chen"
+    assert all(q["target_name"] == "Zoë Chen" for q in calls)
+
+
+def test_targeted_lookup_rejects_ties_and_similar_employers():
+    from openrole.scrapers.careershift_client import _verified_candidate
+
+    row = {"full_name": "Jo Reed", "company": "Sim"}
+    assert not _verified_candidate([dict(row, company="Simple")], "Jo Reed", "Sim", None)
+    assert not _verified_candidate([row, row.copy()], "Jo Reed", "Sim", None)
+    assert not _verified_candidate([row], "Jo Smith", "Sim", None)
+    engineer = dict(row, title="Engineer")
+    assert _verified_candidate([row, engineer], "Jo Reed", "Sim", "Engineer") == engineer
+
+
+def test_targeted_reveal_keeps_card_index_and_rejects_stale_panel(monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock, Mock
+    from openrole.scrapers import careershift_client as cs
+
+    page = Mock()
+    cards = page.locator.return_value
+    cards.count = AsyncMock(return_value=12)
+    cards.nth.return_value.click = AsyncMock()
+    row = {"full_name": "Zoe Chen", "company": "Acme"}
+    monkeypatch.setattr(cs, "_result_cards_parsed", AsyncMock(return_value=[{}] * 11 + [row]))
+    monkeypatch.setattr(cs, "_reveal_contact_details", AsyncMock())
+    panel = AsyncMock(return_value={"full_name": "Zoe Lee", "email": "lee@acme.com"})
+    monkeypatch.setattr(cs, "_read_contact_detail_panel", panel)
+    result = asyncio.run(cs._enrich_contacts_from_detail_panels(
+        page, [row], targeted=True, prefer_name="Zoë Chen", prefer_company="Acme", max_detail=1,
+    ))
+    cards.nth.assert_called_once_with(11)
+    assert not result[0].get("email")
+
+
+def test_lookup_preview_and_mismatch_do_not_verify_existing_address(monkeypatch):
+    from fastapi.testclient import TestClient
+    from openrole.api.main import app
+    from openrole.api.serialize import contact_to_dict
+    from openrole.db.models import Company, Contact
+    from openrole.db.session import init_db, session_scope
+    from openrole.scrapers import careershift_client as cs
+
+    init_db()
+    with session_scope() as session:
+        co = Company(name="Acme", domain="acme.com")
+        person = Contact(company=co, full_name="Zoë Chen", email="old@acme.com", metadata_json={})
+        session.add(person)
+        session.flush()
+        cid = person.id
+    client = TestClient(app)
+    url = f"/api/contacts/{cid}/careershift-email"
+    monkeypatch.setattr(cs, "fetch_contact_email", lambda **kw: {"ok": True, "email": "zoe@acme.com"})
+    assert client.post(url, json={"preview": True}).json()["domain_match"]
+    with session_scope() as session:
+        assert session.get(Contact, cid).email == "old@acme.com"
+    monkeypatch.setattr(cs, "fetch_contact_email", lambda **kw: {"ok": True, "email": "zoe@other.org"})
+    assert client.post(url, json={}).status_code == 422
+    with session_scope() as session:
+        row = contact_to_dict(session.get(Contact, cid))
+        assert row["email"] == "old@acme.com"
+        assert not row["careershift_email_fetched"] and not row["careershift_email"]

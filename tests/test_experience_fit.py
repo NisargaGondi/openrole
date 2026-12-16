@@ -70,6 +70,10 @@ def test_posting_start_and_degree_alternatives_use_source_requirements():
     assert assess("<h2>Qualifications</h2><p>PhD required.</p>").status == "ineligible"
     assert assess("Graduating December 2026 or Spring 2027 with a relevant degree.").status == "shortlist"
     assert assess("To be eligible, you must graduate by December 2026.").status == "ineligible"
+    for sep in ("–", "-", "—", "to"):
+        assert assess(f"Required graduation date: December 2026 {sep} June 2027.").status == "shortlist"
+    assert assess("Required graduation date: December 2026 – April 2027.").status == "ineligible"
+    assert assess("Required graduation date: December 2026 or June 2027.").status == "ineligible"
     assert assess("Graduating December 2026 or Spring 2027.", ["Doha, Qatar"]).status == "ineligible"
     assert assess("<h2>Requirements</h2><p>Deep experience building and operating distributed training systems.</p>").status == "needs_evidence"
     assert assess("<h2>Requirements</h2><p>Python.</p><h2>Nice to Have</h2><p>Deep understanding of GPU architecture.</p>").status == "shortlist"

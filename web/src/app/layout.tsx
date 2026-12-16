@@ -18,6 +18,7 @@ const geistMono = Geist_Mono({
 
 export const metadata: Metadata = {
   title: "OpenRole",
+  icons: { icon: "/favicon.ico" },
   description: "Find roles, track your pipeline, draft outreach.",
 };
 

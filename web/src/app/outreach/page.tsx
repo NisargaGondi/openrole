@@ -186,7 +186,7 @@ export default function OutreachQueuePage() {
                         key={p.draft_id}
                         draft={draft}
                         role={role || undefined}
-                        evidence={p.employment_evidence ? evidenceLine(p.employment_evidence) : undefined}
+                        evidence={[p.reason, p.employment_evidence && evidenceLine(p.employment_evidence)].filter(Boolean).join(" · ")}
                         warmth={draft.warmth || p.warmth}
                         defaultExpanded
                         onDone={() => {

@@ -38,6 +38,8 @@ class PipelineOptions(BaseModel):
     # (never submits). Autopilot turns this on.
     run_application_prep: bool = False
     preserve_saved_work: bool = False
+    # Research and draft these people only, ignoring the per-role cap.
+    focus_contact_ids: list[str] = Field(default_factory=list)
 
     @classmethod
     def full_run(cls, *, include_resume: bool = True) -> PipelineOptions:

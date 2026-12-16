@@ -256,6 +256,10 @@ def job_to_dict(job: Job, *, list_view: bool = False) -> dict[str, Any]:
     from openrole.agents.readiness import readiness
 
     base["readiness"] = readiness(job, running=active, attempt_status=attempt.get("status"))
+    if job.status.value in ("applied", "rejected", "assessment", "interviewing"):
+        from openrole.agents.application_review import application_review
+
+        base["application_review"] = application_review(job)
     return base
 
 
@@ -320,6 +324,10 @@ def job_to_list_dict(job: Job) -> dict[str, Any]:
         "attention": _list_attention(raw, draft, job.status),
     }
     card.update(_without_empty(optional))
+    if job.status.value in ("applied", "rejected", "assessment", "interviewing"):
+        from openrole.agents.application_review import application_review
+
+        card["application_review"] = application_review(job)
     return card
 
 
@@ -349,7 +357,7 @@ def contact_to_dict(
     ai_generated = bool(meta.get("email_ai_generated"))
     ai_guess = meta.get("email_ai_guess") or (c.email if ai_generated else None)
     cs_email = meta.get("careershift_email")
-    if not cs_email and meta.get("careershift_email_fetched_at") and c.email and not ai_generated:
+    if not cs_email and not meta.get("careershift_email_mismatch") and meta.get("careershift_email_fetched_at") and c.email and not ai_generated:
         cs_email = c.email
     job_id = override_job_id or meta.get("source_job_id")
     job_title = override_job_title
@@ -373,7 +381,7 @@ def contact_to_dict(
         "employment_status": meta.get("employment_status"),
         "employment_reason": meta.get("employment_reason"),
         "email_ai_generated": ai_generated,
-        "careershift_email_fetched": bool(meta.get("careershift_email_fetched_at")),
+        "careershift_email_fetched": bool(cs_email and meta.get("careershift_email_fetched_at")),
         "careershift_email_manual": bool(meta.get("careershift_email_manual")),
         "send_email_enabled": bool(meta.get("send_email_enabled")),
         "job_id": job_id,

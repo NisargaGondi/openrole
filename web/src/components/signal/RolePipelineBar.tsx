@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { CheckCircle2, Pause, Play, RotateCcw, ShieldAlert } from "lucide-react";
+import { applicationProgress } from "@/lib/jobArtifacts";
 import { api } from "@/lib/api";
 import { Badge, Button } from "@/components/signal/ui";
 import { usePipelineRun } from "@/components/signal/PipelineRunProvider";
@@ -94,8 +95,15 @@ export function RolePipelineBar({ job, pipeline, onRefresh, onLog, onOpenView, c
   if (!r) return null;
 
   const stage = control.running ? "preparing" : r.stage;
-  const label = control.running ? "Preparing" : r.label;
-  const next = control.running ? "The pipeline is running. Pause any time: finished steps are kept." : r.next;
+  const progress = stage === "applied" ? applicationProgress(job) : null;
+  const label = control.running ? "Preparing" : progress === "complete" ? "Application complete" : r.label;
+  const next = control.running ? "The pipeline is running. Pause any time: finished steps are kept."
+    : progress === "hold" ? job.application_review?.reason
+    : progress === "reach_out" && job.recommended_contact
+      ? "Reach out to " + job.recommended_contact.name + " by " + (job.recommended_contact.channel === "email" ? "email." : "LinkedIn.")
+    : progress === "reach_out" ? "Review the contacts before reaching out. Record your message after sending."
+    : progress === "complete" ? "Applied and reached out. Track replies and follow-ups."
+    : r.next;
   const stillNeeded = ["found", "qualified", "paused"].includes(stage) ? r.blockers : [];
 
   const settle = async (outcome: "applied" | "not_submitted") => {
@@ -156,6 +164,12 @@ export function RolePipelineBar({ job, pipeline, onRefresh, onLog, onOpenView, c
         Continue anyway
       </Button>
     ) : null;
+  } else if (progress === "reach_out" && onOpenView) {
+    actions = (
+      <Button variant="primary" onClick={() => onOpenView("people")}>
+        People and outreach
+      </Button>
+    );
   } else if (stage === "ready") {
     actions = onOpenView ? (
       <Button variant="primary" onClick={() => onOpenView("application")}>

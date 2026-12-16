@@ -20,6 +20,7 @@ router = APIRouter(tags=["contacts"])
 
 
 class CareerShiftFetchBody(BaseModel):
+    preview: bool = False
     company_name: str | None = None
 
 
@@ -106,6 +107,7 @@ def fetch_careershift_email(contact_id: str, body: CareerShiftFetchBody | None =
             raise HTTPException(404, "Contact not found")
         full_name = contact.full_name or ""
         title = contact.title
+        previous_email = (contact.metadata_json or {}).get("careershift_email")
         display_name = contact.full_name or contact_id[:8]
         company_name = body.company_name if body and body.company_name else None
         if not company_name and contact.company_id:
@@ -123,11 +125,23 @@ def fetch_careershift_email(contact_id: str, body: CareerShiftFetchBody | None =
         full_name=full_name,
         title=title,
     )
+    if body and body.preview and not result.get("ok"):
+        return {"preview": True, "matched": False, "reason": result.get("error"), "trace": result.get("trace", [])}
     if not result.get("ok"):
         act_log(result.get("error", "CareerShift failed"), level="err", icon="alert")
         raise HTTPException(502, result.get("error", "CareerShift fetch failed"))
 
     with session_scope() as session:
+        current = session.get(Contact, contact_id)
+        if not current or (current.metadata_json or {}).get("careershift_email") != previous_email:
+            raise HTTPException(409, "The contact changed during lookup. Refresh to see the latest address.")
+        if body and body.preview:
+            from openrole.db.repository import email_matches_company_domain
+
+            domain = current.company.domain if current.company else None
+            matched = not domain or email_matches_company_domain(result["email"], domain, company_name)
+            return {"preview": True, "matched": matched, "domain_match": matched,
+                    "matches_saved": previous_email == result["email"], "trace": result.get("trace", [])}
         saved = apply_careershift_email(
             session,
             contact_id,
@@ -136,6 +150,11 @@ def fetch_careershift_email(contact_id: str, body: CareerShiftFetchBody | None =
         )
         if not saved:
             raise HTTPException(500, "Could not save email")
+        accepted = (saved.metadata_json or {}).get("careershift_email") == result["email"]
+    if not accepted:
+        message = "The address did not match the employer’s domain. Your saved address was left unchanged."
+        act_log(message, level="warn", icon="alert")
+        raise HTTPException(422, message)
     act_log(f"CareerShift email saved for {display_name}", level="ok", icon="check")
     return {"email": result["email"], "contact_id": contact_id}
 

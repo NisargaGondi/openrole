@@ -24,6 +24,7 @@ import { api } from "@/lib/api";
 import { FilterChip, FilterMenu, Select, type FilterOption } from "@/components/signal/FilterControls";
 import {
   DEFAULT_JOB_ARTIFACT,
+  applicationProgress,
   normalizeArtifactKey,
   type JobArtifactKey,
 } from "@/lib/jobArtifacts";
@@ -251,6 +252,20 @@ const JobRow = memo(function JobRow({
             {job.company ? " · " : null}
             {postedLabel(job)}
             {scouted ? ` · ${scouted}` : null}
+            {job.application_review && job.status === "applied" ? (
+              <span title={job.application_review.reason}>
+                {" · "}{job.application_review.label}
+                {job.application_review.days !== null && (
+                  job.application_review.days === 0 ? " · Applied today"
+                    : " · Applied " + job.application_review.days + (job.application_review.days === 1 ? " day ago" : " days ago")
+                )}
+              </span>
+            ) : null}
+            {applicationProgress(job) === "reach_out" ? (
+              <span className="font-medium text-sky-700 dark:text-sky-300"> · Reach out next</span>
+            ) : applicationProgress(job) === "complete" ? (
+              <span className="font-medium text-emerald-700 dark:text-emerald-300"> · Outreach recorded</span>
+            ) : null}
           </p>
           <div className="mt-1.5 flex min-h-7 items-center gap-1.5">
             <div {...stopRow} className="shrink-0">
@@ -597,9 +612,12 @@ export function JobsWorkspace() {
     return ys;
   }, [grad2026, grad2027]);
 
+  const [reviewFilters, setReviewFilters] = useState<string[]>([]);
   const filtered = useMemo(
     () =>
-      filterAndSortJobs(jobs, {
+      filterAndSortJobs(reviewFilters.length
+        ? jobs.filter((job) => job.application_review && reviewFilters.includes(job.application_review.state))
+        : jobs, {
         query,
         statuses: statusFilters,
         sort,
@@ -613,6 +631,7 @@ export function JobsWorkspace() {
       }),
     [
       jobs,
+      reviewFilters,
       query,
       statusFilters,
       sort,
@@ -636,6 +655,7 @@ export function JobsWorkspace() {
   const listKey = [
     query.trim(),
     statusFilters.join(","),
+    reviewFilters.join(","),
     sort,
     freshOnly,
     startupsOnly,
@@ -698,6 +718,7 @@ export function JobsWorkspace() {
   }, [jobs]);
 
   const filtersActive =
+    reviewFilters.length > 0 ||
     statusFilters.length > 0 ||
     freshOnly ||
     startupsOnly ||
@@ -709,6 +730,7 @@ export function JobsWorkspace() {
   const narrowed = filtersActive || Boolean(query.trim());
 
   const clearFilters = () => {
+    setReviewFilters([]);
     setStatusFilters([]);
     setFreshOnly(false);
     setStartupsOnly(false);
@@ -723,12 +745,16 @@ export function JobsWorkspace() {
     async (job: Job, column: KanbanColumnId) => {
       try {
         const res = await api.updateJobKanbanColumn(job.id, column);
+        setDetail((d) => d?.job.id === job.id ? { ...d, job: { ...d.job, ...res.job } } : d);
+        if (selectedId === job.id && column === "applied" && applicationProgress(res.job) === "reach_out") {
+          setArtifact("people");
+        }
         setJobs((prev) => prev.map((j) => (j.id === job.id ? { ...j, ...res.job } : j)));
       } catch (e) {
         pushLog(`Couldn't change the stage: ${e instanceof Error ? e.message : String(e)}`, job);
       }
     },
-    [pushLog],
+    [pushLog, selectedId],
   );
 
   const deleteRole = useCallback(
@@ -750,9 +776,11 @@ export function JobsWorkspace() {
   const selectJob = useCallback((id: string) => {
     setMobileView("Details");
     setSelectedId(id);
-    setArtifact(DEFAULT_JOB_ARTIFACT);
-    saveSession({ jobId: id, step: "role" });
-  }, []);
+    const job = jobs.find((j) => j.id === id);
+    const view = job && applicationProgress(job) === "reach_out" ? "people" : DEFAULT_JOB_ARTIFACT;
+    setArtifact(view);
+    saveSession({ jobId: id, step: view });
+  }, [jobs]);
 
   const onLog = (msg: string) => {
     pushLog(msg, detail?.job ?? (selectedId ? { id: selectedId, company: null, title: "" } : null));
@@ -863,6 +891,23 @@ export function JobsWorkspace() {
           />
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
+          <FilterMenu
+            label="Application"
+            emptyText="All"
+            multiple
+            options={[
+              { value: "recent", label: "Recent" },
+              { value: "follow_up", label: "Follow-up window" },
+              { value: "dormant", label: "Dormant" },
+              { value: "closed", label: "Role closed" },
+              { value: "check_posting", label: "Check posting" },
+              { value: "unknown", label: "Date unknown" },
+              { value: "rejected", label: "Rejected" },
+              { value: "active", label: "In progress" },
+            ]}
+            selected={reviewFilters}
+            onChange={setReviewFilters}
+          />
           <FilterChip
             active={strongOnly}
             onClick={() => setStrongOnly((v) => !v)}
@@ -1056,8 +1101,9 @@ export function JobsWorkspace() {
   );
 
   if (narrow) {
+    // data-mobile-view lets globals.css turn Details into a normal scrolling page.
     return (
-      <div className="flex min-h-0 flex-1 flex-col gap-2">
+      <div className="flex min-h-0 flex-1 flex-col gap-2" data-mobile-view={mobileView}>
         <div role="group" aria-label="Jobs views" className="glass grid shrink-0 grid-cols-3 gap-1 rounded-xl p-1">
           {(["Roles", "Details", "Activity"] as const).map((name) => (
             <button key={name} type="button" aria-pressed={mobileView === name}

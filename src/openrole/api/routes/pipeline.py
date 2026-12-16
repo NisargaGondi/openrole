@@ -167,6 +167,7 @@ def stream_pipeline(
     run_qualify: bool = Query(False, description="Check the posting is live and score it first"),
     run_application_prep: bool = Query(False, description="Read the application form and draft answers"),
     override_hard_stops: bool = Query(False, description="Continue past dealbreakers (saved on the role)"),
+    contact_id: str | None = Query(None, description="Research and draft this one person, ignoring the cap"),
 ):
     """SSE stream — avoids HTTP timeout for long LangGraph runs."""
     if not any([run_people, run_research, run_outreach, run_resume, run_qualify, run_application_prep]):
@@ -192,6 +193,8 @@ def stream_pipeline(
         run_application_prep=run_application_prep,
         override_hard_stops=override_hard_stops,
     )
+    if contact_id:
+        opts = opts.model_copy(update={"focus_contact_ids": [contact_id]})
     return StreamingResponse(
         _sse_stream(job_id, opts),
         media_type="text/event-stream",

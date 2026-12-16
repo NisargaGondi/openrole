@@ -166,6 +166,15 @@ body {
     height: calc(100dvh - var(--signal-chrome-h) - 0.75rem);
     min-height: 0;
   }
+
+  /* Role details read as one scrolling page: the role header and pipeline banner scroll
+     away instead of leaving a small scroll box under them. Roles and Activity keep the
+     fixed height because they scroll inside themselves. */
+  .jobs-page:has([data-mobile-view="Details"]) {
+    height: auto;
+    min-height: calc(100dvh - var(--signal-chrome-h) - 0.75rem);
+    overflow: visible;
+  }
 }
 
 .text-body {

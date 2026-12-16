@@ -212,13 +212,14 @@ def test_warmth_and_top_picks():
                     {**d("6", "unknown", 0), "employment_evidence": None}]},
     ]
     picks = top_picks(groups)
-    assert [p["draft_id"] for p in picks] == ["2", "4", "1"]  # one per person; LinkedIn beats a guessed email
+    assert [p["draft_id"] for p in picks] == ["2", "4"]  # one per job, LinkedIn beats a guessed email
 
     recruiters = [{"job_id": "c", "company": "C", "title": "t", "rank": 90, "drafts": [
         {**d(str(10 + i), f"r{i}", 0), "warmth": "University recruiter"} for i in range(3)
     ] + [d("20", "alum2", 0), d("21", "eng2", 4)]}]
     picks = top_picks(recruiters)
-    assert {p["draft_id"] for p in picks} == {"10", "20"}  # one recruiter, two people per company
+    assert {p["draft_id"] for p in picks} == {"10"}  # one person per company
+    assert top_picks(groups, limit=0) == []
 
 
 def test_queue_orders_warm_people_first():

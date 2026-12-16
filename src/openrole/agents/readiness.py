@@ -11,7 +11,7 @@ from typing import Any
 from openrole.db.models import Job, JobStatus
 
 _AFTER_APPLY = {
-    JobStatus.APPLIED, JobStatus.INTERVIEWING, JobStatus.OFFER, JobStatus.REJECTED,
+    JobStatus.APPLIED, JobStatus.INTERVIEWING, JobStatus.OFFER, JobStatus.REJECTED, JobStatus.ASSESSMENT, JobStatus.WAITLIST,
 }
 
 
@@ -94,6 +94,16 @@ def readiness(job: Job, *, running: bool = False, attempt_status: str | None = N
     status = job.status
     if status in _AFTER_APPLY:
         stage, label, nxt = "applied", "Applied", "Track replies and follow-ups"
+        if status != JobStatus.APPLIED:
+            label = status.value.capitalize()
+        if status == JobStatus.REJECTED:
+            nxt = "No follow-up needed."
+        elif status == JobStatus.APPLIED:
+            from openrole.agents.application_review import application_review
+
+            review = application_review(job)
+            if review["paused"]:
+                label, nxt = review["label"], review["reason"]
     elif status == JobStatus.ARCHIVED:
         stage, label, nxt = "archived", "Archived", "Restore it from Jobs if you change your mind"
     elif submission and submission["state"] == "unconfirmed":

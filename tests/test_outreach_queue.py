@@ -90,3 +90,34 @@ def test_rewrite_only_updates_selected_draft_and_keeps_a_newer_edit(monkeypatch)
     with session_scope() as s:
         assert s.get(Outreach, email_id).body == "A newer edit"
         assert s.get(Outreach, linkedin_id).status == OutreachStatus.DRAFT
+
+
+def test_applied_role_counts_only_its_own_recorded_outreach():
+    from openrole.api.main import app
+    from openrole.db.models import JobStatus
+
+    init_db()
+    with session_scope() as s:
+        co = Company(name="Acme")
+        s.add(co)
+        s.flush()
+        role, sibling = [Job(company_id=co.id, title=t, status=JobStatus.APPLIED) for t in ("A", "B")]
+        person = Contact(company_id=co.id, full_name="Jo Reed")
+        s.add_all([role, sibling, person])
+        s.flush()
+        msg = Outreach(contact_id=person.id, job_id=role.id, body="Hi",
+                       channel=OutreachChannel.LINKEDIN, status=OutreachStatus.DRAFT)
+        s.add(msg)
+        s.flush()
+        jid, other, mid = role.id, sibling.id, msg.id
+    client = TestClient(app)
+    for status in ("draft", "reviewed", "sent", "replied", "no_response"):
+        response = client.patch(f"/api/outreach/{mid}/status", json={"status": status})
+        assert response.status_code == 200
+        expected = status not in ("draft", "reviewed")
+        job = client.get(f"/api/jobs/{jid}").json()["job"]
+        assert job["status"] == "applied" and job["outreach_sent"] is expected
+        cards = {r["id"]: r for r in client.get("/api/jobs").json()["jobs"]}
+        assert bool(cards[jid].get("outreach_sent")) is expected
+        assert not cards[other].get("outreach_sent")
+        assert not cards[jid].get("sent_email_count")

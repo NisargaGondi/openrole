@@ -300,6 +300,16 @@ export type Job = {
   draft_count?: number;
   /** Email outreach marked sent (People / Network). */
   sent_email_count?: number;
+  application_review?: {
+    state: "recent" | "follow_up" | "dormant" | "closed" | "rejected" | "unknown" | "check_posting" | "active";
+    label: string;
+    reason: string;
+    days: number | null;
+    applied_on: string | null;
+    source: string | null;
+    paused: boolean;
+  };
+  recommended_contact?: { contact_id: string; name: string; channel: "email" | "linkedin"; reason: string } | null;
   outreach_sent?: boolean;
   /** Analytics pipeline board column. */
   kanban_column?: string;
